@@ -17,7 +17,7 @@ from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 from bites import BiteError
-from bites.build import _sun
+from bites.build import _sun, build as build_here
 from bites.code import highlight
 
 
@@ -239,6 +239,13 @@ def test_cache_recompiles_only_changed_blocks(home):
     change(bite, "{Attention}", "{Self-attention}")
     assert "1 blocks compiled, 0 cached" in build(home, "residual")
     assert len(list((bite / ".build/cache").glob("*.json"))) == 1
+
+
+def test_a_change_of_the_tool_recompiles_every_block(home, monkeypatch):
+    bite = example(home, "residual")
+    assert "0 blocks compiled, 1 cached" in build(home, "residual")
+    monkeypatch.setattr("bites.build.SALT", b"another version")
+    assert "1 blocks compiled, 0 cached" in build_here(bite)
 
 
 def test_a_failed_build_keeps_the_last_good_page(home):
