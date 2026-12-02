@@ -43,10 +43,10 @@ def _svg(svg: str, prefix: str) -> str:
     return re.sub(r"(url\(#)", rf"\g<1>{prefix}-", svg).replace("\n", " ")
 
 
-def _frames_html(frames: dict[str, list], key: str) -> str:
+def _frames_html(frames: dict[str, list], prefix: str) -> str:
     """frames[mode] is the block's [beat name, svg] list. The page shows the svg of its mode."""
     names = [n for n, _ in frames["light"]]
-    both = ["".join(f'<div class="mode-{mode}">{_svg(frames[mode][k][1], f"f{key[:10]}-{mode}-{k}")}</div>'
+    both = ["".join(f'<div class="mode-{mode}">{_svg(frames[mode][k][1], f"{prefix}-{mode}-{k}")}</div>'
                     for mode in colors.MODES) for k in range(len(names))]
     if names[0] is None:
         return f'<div class="stage bite-figure">{both[0]}</div>'
@@ -119,7 +119,7 @@ def build(bite: Path) -> str:
         parts.append(src[pos:m.start()])
         if m.group(1):
             key = jobs[m.start()][3]
-            parts.append(_frames_html(json.loads((cache / f"{key}.json").read_text()), key))
+            parts.append(_frames_html(json.loads((cache / f"{key}.json").read_text()), f"f{m.start()}"))  # unique in the page, also for two equal blocks
         else:
             parts.append(_pre(m.group(3), m.group(4), m.group(5), src.count("\n", 0, m.start(5)) + 1))
         parts.append("\n" * m.group().count("\n"))  # keeps every later line at its bite.html line

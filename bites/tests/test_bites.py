@@ -144,10 +144,10 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 
 def test_two_tikz_blocks_do_not_share_ids(home):
     block = r"<section data-concept='C%d'><script type='text/tikz'>\begin{tikzpicture}\node{%s};\end{tikzpicture}</script><figcaption data-beat='B'>c</figcaption></section>"
-    page = built_page(home, block % (1, "abc") + block % (2, r"\textsf{abc}"))
+    page = built_page(home, block % (1, "abc") + block % (2, r"\textsf{abc}") + block % (3, "abc"))  # 1 and 3 are the same picture
     svgs = re.findall(r'<div class="mode-light">(<svg.*?</svg>)', page, re.S)
     ids = [set(re.findall(r"""\bid=["']([^"']+)""", s)) for s in svgs]
-    assert len(ids) == 2 and all(ids) and not ids[0] & ids[1]
+    assert len(ids) == 3 and all(ids) and len(set.union(*ids)) == sum(map(len, ids))
     for s, own in zip(svgs, ids):
         assert set(re.findall(r"""(?:href=["']#|url\(#)([^"')]+)""", s)) <= own
 
