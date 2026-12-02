@@ -6,16 +6,11 @@ enum Launcher {
     private static var open: Set<NSWindow> = []
 
     static func show() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 840),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = "bites"
-        window.isRestorable = false
+        let window = Bites.tab()
         window.isReleasedWhenClosed = false
         window.title = "Open a bite"
         window.contentView = NSHostingView(rootView: LauncherView { [weak window] in window?.close() })
-        if let key = NSApp.keyWindow, key.tabbingIdentifier == "bites" {
+        if let key = NSApp.keyWindow, key.tabbingIdentifier == window.tabbingIdentifier {
             key.addTabbedWindow(window, ordered: .above)
         } else {
             window.center()

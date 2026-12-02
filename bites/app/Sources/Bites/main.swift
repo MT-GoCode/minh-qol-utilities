@@ -4,11 +4,29 @@ import AppKit
 enum Bites {
     static let home = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("bites").resolvingSymlinksInPath()
 
-    static func resolve(_ url: URL) -> (folder: URL, beat: String?)? {
+    /// The folder and beat that a link or a file URL names, when that bite is built.
+    static func built(_ url: URL) -> (folder: URL, beat: String?)? {
+        let folder: URL
         if url.scheme == "bite", let slug = url.host, !slug.isEmpty {
-            return (home.appendingPathComponent("\(slug).bite"), url.fragment)
+            folder = home.appendingPathComponent("\(slug).bite")
+        } else if url.isFileURL {
+            folder = URL(fileURLWithPath: url.path).resolvingSymlinksInPath()
+        } else {
+            return nil
         }
-        return url.isFileURL ? (URL(fileURLWithPath: url.path).resolvingSymlinksInPath(), url.fragment) : nil
+        let index = folder.appendingPathComponent("index.html").path
+        return FileManager.default.fileExists(atPath: index) ? (folder, url.fragment) : nil
+    }
+
+    /// An empty window that joins the one tab group.
+    static func tab() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 840),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.tabbingMode = .preferred
+        window.tabbingIdentifier = "bites"
+        window.isRestorable = false
+        return window
     }
 
     static func link(_ folder: URL, beat: String?) -> String {
@@ -20,8 +38,7 @@ enum Bites {
 
     /// One tab per bite: an open bite is focused and reloaded, anything else opens a new tab.
     static func open(_ url: URL, then done: @escaping () -> Void = {}) {
-        guard let (folder, beat) = resolve(url),
-              FileManager.default.fileExists(atPath: folder.appendingPathComponent("index.html").path) else {
+        guard let (folder, beat) = built(url) else {
             let alert = NSAlert()
             alert.messageText = "No built bite for \(url.absoluteString)"
             alert.informativeText = "Run `bites build <slug>` first."
@@ -65,9 +82,7 @@ enum Session {
     static func restore(then done: @escaping () -> Void) {
         guard let data = try? Data(contentsOf: file) else { return done() }
         // A bite deleted since the last session is not reopened.
-        let urls = try! JSONDecoder().decode([String].self, from: data).compactMap(URL.init(string:)).filter {
-            Bites.resolve($0).map { FileManager.default.fileExists(atPath: $0.folder.appendingPathComponent("index.html").path) } ?? false
-        }
+        let urls = try! JSONDecoder().decode([String].self, from: data).compactMap(URL.init(string:)).filter { Bites.built($0) != nil }
         frozen = true
         openInOrder(urls[...]) {
             frozen = false

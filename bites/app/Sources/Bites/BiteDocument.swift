@@ -25,12 +25,7 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
         config.userContentController.add(BeatListener(self), name: "bite")
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 840),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = "bites"
-        window.isRestorable = false
+        let window = Bites.tab()
         window.contentView = webView
         window.setFrameAutosaveName("Bites")
         addWindowController(NSWindowController(window: window))
