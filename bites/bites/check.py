@@ -1,7 +1,8 @@
 """Loads a built bite in headless WebKit in both modes, fails on any error, and screenshots every beat.
 
 A thing drawn in a color that only one mode's background shows is lost in the other, whatever drew it.
-So everything visible in one mode must be visible at the same place in the other.
+So everything visible in one mode must be visible at the same place in the other. Visible means against the
+page background: text on a filled shape is not compared.
 """
 import io
 import math

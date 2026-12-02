@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import logging
 import random
 import sys
 import traceback
@@ -39,7 +40,16 @@ np.random.seed(0)
 default_rng = np.random.default_rng
 np.random.default_rng = lambda seed=None: default_rng(0 if seed is None else seed)
 
-warnings.filterwarnings("error", message="Glyph")  # a missing glyph draws as an empty box
+
+
+class Raise(logging.Handler):
+    def emit(self, record):
+        raise UserWarning(record.getMessage())
+
+
+# A missing glyph draws as an empty box, and a missing font as another font.
+warnings.filterwarnings("error", message="Glyph")
+logging.getLogger("matplotlib").addHandler(Raise(logging.WARNING))
 frames: list[list] = []
 called: list[str] = []
 

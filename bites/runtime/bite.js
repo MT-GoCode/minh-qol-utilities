@@ -75,6 +75,7 @@
   // A label centered on (x, y): SVG user units for an <svg> parent, CSS pixels for any other element.
   bite.tex = (parent, src, x, y, { size = 20, display = false } = {}) => {
     if (parent instanceof SVGElement && !(parent instanceof SVGSVGElement)) fail('bite.tex takes the <svg> itself, not an element inside it');
+    if (/^(canvas|img|input)$/i.test(parent.tagName)) fail(`bite.tex cannot put a label in a <${parent.tagName.toLowerCase()}>. Put it in the stage`);
     const layer = parent instanceof SVGElement ? svgLayer(parent) : parent;
     if (getComputedStyle(layer).position === 'static') layer.style.position = 'relative';
     const tag = el('div', 'bite-tex-abs');
@@ -148,6 +149,7 @@
           const t = gsap.timeline();
           add(t);
           if (t.getChildren(false).some(c => c.startTime() < 0)) fail(`beat "${name}" has a tween that starts before the beat`);
+          if (t.getChildren().some(c => c.repeat() === -1)) fail(`beat "${name}" never ends: use data-loop on its caption, not repeat: -1`);
           tl.add(t);
         },
       });
@@ -165,6 +167,7 @@
     if (!sameList(names, c.beatNames)) {
       fail(`concept "${c.name}": animation beats [${names.join(', ')}] do not match captions [${c.beatNames.join(', ')}]`);
     }
+    if (c.section.querySelector('svg canvas')) fail(`concept "${c.name}": a canvas is inside an <svg>, which shows none. Use <div class="stage">`);
     checkMath(c.section);
     c.size = stageSize(c);
     c.tl = tl;
@@ -312,6 +315,7 @@
     this.fill(bite.color('ink'));
     this._renderer._strokeSet = false;  // p5 outlines text once a stroke is set
     this.frameRate(1000);  // p5 skips a frame that comes early and then shows the beat before
+    this.frameRate = () => this;
     this.randomSeed(0);
     this.noiseSeed(0);
     return canvas;

@@ -778,6 +778,24 @@ def test_p5_draws_the_beat_even_when_frames_come_early(home):
     page.stop()
 
 
+def test_tikz_turns_and_stretches_text(home):
+    built_page(home, tikz(r"\node {\rotatebox{90}{rotated}};"))
+    stage = shots(home)[0].crop(STAGE)
+    l, t, r, b = ImageChops.difference(stage, Image.new("RGB", stage.size, stage.getpixel((0, 0)))).getbbox()
+    assert b - t > 3 * (r - l)
+
+
+def test_p5_keeps_drawing_every_frame_when_a_sketch_sets_its_own_rate(home):
+    built_page(home, one("const p = { x: 0 }; window.sketch = new p5(s => { s.setup = () => { s.createCanvas(600, 400); s.frameRate(2); }; s.draw = () => { s.clear(); s.circle(p.x, 200, 90); }; }, stage);"
+                         "beat('A', t => t.to(p, { x: 100 })); beat('B', t => t.to(p, { x: 500 }));", stage='<div class="stage"></div>'))
+    page = on(home)
+    for i, x in ((0, 100), (1, 500), (0, 100)):
+        page.evaluate("i => bite.go(i, { instant: true })", i)
+        shot(page)
+        assert page.evaluate("x => sketch.get(x, 200)[3]", x) == 255
+    page.stop()
+
+
 CAP = "<figcaption data-beat='x'>a</figcaption>"
 TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\n%s</script>"
 
@@ -826,6 +844,12 @@ TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\
     ("<section data-concept='A'><figcaption data-beat='x'>$\\href{x}{y}$</figcaption></section>", "\\href is not allowed"),
     ("<section data-concept='A'><svg class='stage'></svg><pre data-lang='python'>\n" + "x = " + "1 + " * 40 + "1\n</pre>" + CAP + "</section>", "too big for the stage"),
     (one("bite.hl(section.querySelector('pre.code'), '1-9'); beat('A'); beat('B');", stage="<pre data-lang='python'>\na = 1\n</pre>"), "bite.hl found nothing"),
+    ("<section data-concept='A'>" + TIKZ % ("\\usetikzlibrary{fadings}\\fill[path fading=north] (0,0) rectangle (3,2);", "") + CAP + "</section>", "does not support"),
+    (one("stage.append(document.createElement('canvas')); beat('A'); beat('B');"), "a canvas is inside an <svg>"),
+    (one("const c = document.createElement('canvas'); stage.append(c); bite.tex(c, 'x', 9, 9); beat('A'); beat('B');", stage='<div class="stage"></div>'), "bite.tex cannot put a label in a <canvas>"),
+    (one("beat('A', t => t.to(stage, { x: 9, repeat: -1 })); beat('B');"), "use data-loop"),
+    ("<section data-concept='A'><script type='text/mpl'>\nax.set_title(r'$日$')\n</script>" + CAP + "</section>", "does not have a glyph"),
+    ("<section data-concept='A'><script type='text/mpl'>\nax.set_title('a', fontfamily='Nope Sans')\n</script>" + CAP + "</section>", "Nope Sans"),
     (one("bite.tex(d3.select(stage).append('g').node(), 'x', 0, 0); beat('A'); beat('B');"), "takes the <svg> itself"),
     ("<section data-concept='A'><script type='text/tikz'>\n\\begin{tikzpicture}\n\\node{a};\n\\end{tikzpicture}\n</script><figcaption data-beat='x'>a</figcaption></section>\n<script>\nlet y = 1;\nfoo( }\n</script>", "bite.html:8: Unexpected token"),
 ])

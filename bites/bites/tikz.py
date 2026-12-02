@@ -17,7 +17,7 @@ MARKER = re.compile(r"[ \t]*%%[ \t]*beat:[ \t]*(.+?)[ \t]*")
 BEGIN, END = r"\begin{tikzpicture}", r"\end{tikzpicture}"
 
 MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
-\documentclass[tikz]{standalone}
+\documentclass[tikz,dvisvgm]{standalone}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern,amsmath,amssymb,bm}
 \usepackage{pgfplots}
@@ -74,6 +74,8 @@ def compile_tikz(block: str, first_line: int, palette: dict[str, str]) -> list[t
                              cwd=d, capture_output=True, text=True, errors="replace")
         if run.returncode:
             raise BiteError(_latex_error(run.stdout, first_line))
+        if lost := re.search(r"does not support.*", run.stdout):
+            raise BiteError(f"bite.html:{first_line}: TikZ: the SVG driver {lost.group()}")
         run = subprocess.run([bin_ / "dvisvgm", "--no-fonts", "--page=1-", "--output=frame-%p.svg", "main.dvi"],
                              cwd=d, capture_output=True, text=True)
         svgs = sorted(d.glob("frame-*.svg"), key=lambda p: int(p.stem.split("-")[1]))
