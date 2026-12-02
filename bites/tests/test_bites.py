@@ -16,6 +16,7 @@ import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
+from bites import BiteError
 from bites.build import _sun
 from bites.code import highlight
 
@@ -197,6 +198,8 @@ def test_highlight_marks_cross_tokens_and_lines():
 def test_sun_is_at_the_time_zones_city():
     assert [float(v) for v in _sun("/x/zoneinfo/America/Los_Angeles").split(",")] == pytest.approx([34.0522, -118.2428], abs=1e-3)
     assert [float(v) for v in _sun("/x/zoneinfo/Asia/Ho_Chi_Minh").split(",")] == pytest.approx([10.75, 106.6667], abs=1e-3)
+    with pytest.raises(BiteError, match="no city"):
+        _sun("/x/zoneinfo/UTC")
 
 
 # ---------------------------------------------------------------- what a build makes
@@ -416,6 +419,15 @@ def test_defect_fails_build(home, name, find, replace, expect):
     ("<section data-concept='A'><script type='text/mpl'>\nax.set_title('a', fontfamily='Nope Sans')\n</script>" + CAP + "</section>", "Nope Sans"),
     (one("bite.tex(d3.select(stage).append('g').node(), 'x', 0, 0); beat('A'); beat('B');"), "takes the <svg> itself"),
     ("<section data-concept='A'><pre\ndata-lang='python'>\na = 1\n</pre>" + CAP + "\n<script>\nfoo.bar();\n</script></section>", "bite.html:6: Can't find variable: foo"),
+    ("<section data-concept='A'>\n<pre data-lang='nope'>a</pre>" + CAP + "</section>", "bite.html:2: Pygments has no language 'nope'"),
+    ("<meta name='tags'><section data-concept='A'>" + CAP + "</section>", "the tags meta needs content"),
+    ("<section data-concept='A'>" + TIKZ % ("\\node{a};\n\\end{tikzpicture}\n\\begin{tikzpicture}", "") + CAP + "</section>", "exactly one tikzpicture"),
+    ("<section data-concept='A'><script type='text/tikz'>\n%% beat: x\n\\begin{tikzpicture}\n\\node{a};\n\\end{tikzpicture}\n</script>" + CAP + "</section>", "bite.html:2: a beat marker must be inside the tikzpicture"),
+    ("<script>bite.scene(() => {});</script><section data-concept='A'>" + CAP + "</section>", "must run from a <script> inside a <section>"),
+    ("<section>" + CAP + "</section>", "needs data-concept"),
+    ("<section data-concept='A'><figcaption>a</figcaption></section>", "has no data-beat"),
+    ("<p>a</p>", "needs at least one <section"),
+    ("<section data-concept='A'><div>" + CAP + "</div></section>", "not a direct child"),
     ("<section data-concept='A'><script type='text/tikz'>\n\\begin{tikzpicture}\n\\node{a};\n\\end{tikzpicture}\n</script><figcaption data-beat='x'>a</figcaption></section>\n<script>\nlet y = 1;\nfoo( }\n</script>", "bite.html:8: Unexpected token"),
 ])
 def test_bad_page_fails_build(home, body, expect):
