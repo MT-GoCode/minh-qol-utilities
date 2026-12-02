@@ -474,9 +474,9 @@ DEFAULTS = {
     },
     "p5": {
         "rect": (p5("s.rect(50, 50, 200, 200)"), dict(ink=30000)),
-        "line": (p5("s.line(50, 50, 400, 300)"), dict(ink=30)),
+        "line": (p5("s.strokeWeight(8); s.line(50, 50, 400, 300)"), dict(ink=2000)),
         "text": (p5("s.textSize(60); s.text('label', 100, 200)"), dict(ink=500)),
-        "outline": (p5("s.noFill(); s.circle(300, 200, 200)"), dict(ink=200)),
+        "outline": (p5("s.noFill(); s.strokeWeight(8); s.circle(300, 200, 200)"), dict(ink=2000)),
     },
     "three": {
         "grid": (three("world.add(new THREE.GridHelper(4, 4))"), dict(grid=300)),
@@ -516,7 +516,7 @@ DEFAULTS = {
         "plot labels": (plot("xlabel=$x$ and label", r"\addplot[draw=none] {x};"), dict(ink=100)),
         "plot grid": (tikz(r"\begin{axis}[grid=major, axis line style={draw=none}, yticklabels={}, xticklabels={}, major tick length=0pt]\addplot[draw=none] {x};\end{axis}"), dict(grid=300)),
         "plot legend": (plot("legend entries={a}", r"\addplot {x};"), dict(grid=100, score=100)),
-        "plot bars": (plot("ybar", r"\addplot coordinates {(1,2)(2,3)};"), dict(score=800)),
+        "plot bars": (plot("ybar, bar width=40pt", r"\addplot coordinates {(1,2)(2,3)};"), dict(score=5000)),
     },
     "tints": {
         "ramp": (svg("d3.select(stage).selectAll('rect').data(d3.range(0, 1, .005)).join('rect').attr('x', d => d * 600).attr('width', 4).attr('height', 99).attr('fill', d3.interpolateRgb(bite.color('bg'), bite.color('score')))"), dict(score=500)),
