@@ -717,10 +717,13 @@ def test_labels_follow_an_svg_that_the_scene_itself_makes_smaller(home):
 
 
 def test_mpl_draws_the_characters_it_is_given(home):
-    text = lambda s: bare(f"ax.text(.1, .5, {s!r}, fontsize=40)").replace('data-concept="C"', f'data-concept="{"wrong" if "¡" in s else "right"}"')
-    built_page(home, text("a_b < c > d | {e} \"f\" \\") + text("a˙b ¡ c ¿ d — –e˝ ”f” “"))
-    right, wrong = shots(home)
-    assert ink(right) > 1000 and ImageChops.difference(right.crop(STAGE), wrong.crop(STAGE)).getbbox()
+    char = lambda name, c: bare(f"ax.text(.5, .5, {c!r}, fontsize=200, ha='center')").replace('data-concept="C"', f'data-concept="{name}"')
+    built_page(home, char("a under", "_") + char("b bar", "|"))  # cmr10 draws a dot and a dash
+    sizes = []
+    for stage in (s.crop(STAGE) for s in shots(home)):
+        l, t, r, b = ImageChops.difference(stage, Image.new("RGB", stage.size, stage.getpixel((0, 0)))).getbbox()
+        sizes.append((r - l) / (b - t))
+    assert sizes[0] > 4 and sizes[1] < 1 / 4
 
 
 @pytest.mark.parametrize("tween", ["{ scale: .5, x: 200 }", "{ rotation: 30 }", "{ attr: { viewBox: '100 50 320 200' } }"])
@@ -730,7 +733,10 @@ def test_labels_follow_everything_that_happens_to_their_svg(home, tween):
                          f"beat('A'); beat('B', t => t.to(stage, {tween}));"))
     page = on(home)
     page.evaluate("bite.go(1, { instant: true })")
-    page.wait_for_timeout(100)
+    assert page.evaluate("off()") < 1
+    page.evaluate("bite.go(0, { instant: true })")
+    page.evaluate("bite.go(1)")
+    page.wait_for_timeout(1000)
     assert page.evaluate("off()") < 1
     page.stop()
 
@@ -755,14 +761,21 @@ def test_p5_draws_the_beat_even_when_frames_come_early(home):
     copy(home, "descent")
     build(home, "descent")
     page = on(home, "descent")
-    page.wait_for_timeout(200)
-    page.evaluate("bite.go(0, { instant: true })")
-    before = shot(page)
-    page.evaluate("(() => { const now = performance.now(); performance.now = () => now; })()")
-    page.evaluate("bite.go(1, { instant: true })")
-    after = shot(page)
+    right = []
+    for i in (0, 1):
+        page.evaluate("i => bite.go(i, { instant: true })", i)
+        page.wait_for_timeout(300)
+        right.append(shot(page).crop(STAGE))
+    assert ImageChops.difference(*right).getbbox()
+    page.evaluate("""(() => {  // frames 2 ms apart, as on a loaded machine
+        const raf = window.requestAnimationFrame, start = performance.now();
+        let last, n = 0;
+        window.requestAnimationFrame = f => raf.call(window, t => { if (t !== last) { last = t; n++; } f(start + 2 * n); });
+    })()""")
+    for k in range(6):
+        page.evaluate("i => bite.go(i, { instant: true })", k % 2)
+        assert ImageChops.difference(right[k % 2], shot(page).crop(STAGE)).getbbox() is None, k
     page.stop()
-    assert ImageChops.difference(before.crop(STAGE), after.crop(STAGE)).getbbox()
 
 
 CAP = "<figcaption data-beat='x'>a</figcaption>"
