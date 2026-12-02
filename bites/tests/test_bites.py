@@ -1057,15 +1057,17 @@ def test_a_named_mode_is_shown_whatever_the_hour(home):
 
 @pytest.fixture
 def host(tmp_path, home):
-    """A git repo and a web server that serves its main branch. Returns the CLI with the site pointed there."""
-    repo = tmp_path / "host.git"
+    """A git repo and a web server that serves its main branch, `late` seconds after a push. Returns the CLI with the site pointed there."""
+    repo, commits = tmp_path / "host.git", {}  # commit -> when the server first saw it
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", repo], check=True)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.partition("?")[0].lstrip("/")
             path += "index.html" if path == "" or path.endswith("/") else ""
-            file = subprocess.run(["git", "--git-dir", repo, "show", f"main:{path}"], capture_output=True)
+            commits.setdefault(subprocess.run(["git", "--git-dir", repo, "rev-parse", "main"], capture_output=True, text=True).stdout.split()[0], time.time())
+            live = [c for c, seen in commits.items() if time.time() - seen >= run.late]
+            file = subprocess.run(["git", "--git-dir", repo, "show", f"{live[-1] if live else ''}:{path}"], capture_output=True)
             self.send_response(404 if file.returncode else 200)
             self.send_header("Content-Type", {"js": "text/javascript", "css": "text/css", "json": "application/json"}.get(path.rsplit(".")[-1], "text/html"))
             self.end_headers()
@@ -1081,9 +1083,9 @@ def host(tmp_path, home):
     def run(*args):
         env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "BITES_SITE_REPO": str(repo), "BITES_SITE_URL": url, "BITES_SITE": str(tmp_path / "site"),
                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        return subprocess.run([CLI, *args], capture_output=True, text=True, env=env, timeout=60)  # a local host is live at once
+        return subprocess.run([CLI, *args], capture_output=True, text=True, env=env, timeout=60)  # a local host is live soon
 
-    run.url, run.repo, run.site = url, repo, tmp_path / "site"
+    run.url, run.repo, run.site, run.late = url, repo, tmp_path / "site", 0
     yield run
     server.shutdown()
 
@@ -1111,6 +1113,17 @@ def test_publish_prints_live_links_and_updates_what_is_published(home, host, bro
     assert "no beat" in host("link", "softmax#x/y").stderr
     shutil.rmtree(host.site)  # as on a Mac that never published
     assert host("link", "softmax").stdout.strip() == f"{host.url}/softmax/"
+
+
+def test_publish_unpublish_and_snapshot_return_once_the_host_shows_it(home, host):
+    example(home, "softmax")
+    host.late = 4
+    def status(url):
+        return subprocess.run(["curl", "-so", "/dev/null", "-w", "%{http_code}", url], capture_output=True, text=True).stdout
+    assert [status(u) for u in host("publish", "softmax").stdout.split()] == ["200"]
+    assert [status(u) for u in host("snapshot", "trip", "softmax").stdout.split()] == ["200"]
+    assert host("unpublish", "softmax", "trip").returncode == 0
+    assert [status(f"{host.url}/{p}/") for p in ("softmax", "snapshots/trip")] == ["404", "404"]
 
 
 def test_published_pages_share_one_library(home, host):
