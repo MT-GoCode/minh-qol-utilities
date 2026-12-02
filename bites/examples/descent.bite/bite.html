@@ -4,7 +4,7 @@
 <style>
   :root {
     --level: light-dark(#3f5f9e, #8ab4f0);
-    --step: light-dark(#b8431f, #ff9d7a);
+    --move: light-dark(#b8431f, #ff9d7a);
     --em: light-dark(#7b2fbe, #ff5fd2);
   }
   em { color: var(--em); font-style: normal; }
@@ -23,7 +23,7 @@
 <section data-concept="Descent">
   <div class="stage"></div>
   <figcaption data-beat="Bowl">The loss $\textcolor{level}{f(x, y) = x^2 + 4y^2}$ is a bowl. Each ellipse is one level of $f$. The steep axis is $y$.</figcaption>
-  <figcaption data-beat="Step">One step moves against the gradient: $\theta \leftarrow \theta \textcolor{step}{- \eta \nabla f(\theta)}$ with $\eta = 0.1$.</figcaption>
+  <figcaption data-beat="Step">One step moves against the gradient: $\theta \leftarrow \theta \textcolor{move}{- \eta \nabla f(\theta)}$ with $\eta = 0.1$.</figcaption>
   <figcaption data-beat="Converge">After twelve steps $y$ is almost $0$, but $x$ is still $-0.18$. Per step, $y$ shrinks by the factor $1 - 8\eta = 0.2$ and $x$ by only $1 - 2\eta = 0.8$.</figcaption>
   <script>
   bite.scene(({ stage, beat }) => {
@@ -41,12 +41,12 @@
           s.ellipse(w / 2, h / 2, 2 * r * unit, r * unit);
         }
         const n = params.steps;
-        s.stroke(bite.color('step')); s.strokeWeight(2);
+        s.stroke(bite.color('move')); s.strokeWeight(2);
         for (let k = 0; k < Math.floor(n); k++) s.line(...px(path[k]), ...px(path[k + 1]));
         const k = Math.floor(n), f = n - k;
         const a = path[k], b = path[Math.min(k + 1, path.length - 1)];
         const head = px([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
-        s.noStroke(); s.fill(bite.color('step')); s.circle(...head, 12);
+        s.noStroke(); s.fill(bite.color('move')); s.circle(...head, 12);
         s.strokeWeight(1);
       };
     }, stage);

@@ -16,6 +16,7 @@ import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
+from bites.build import _sun
 from bites.code import highlight
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -425,12 +426,30 @@ def test_every_tool_draws_clearly_in_both_modes(home, name, mode, paper):
     assert sum(max(abs(a - b) for a, b in zip(px, paper)) > 100 for px in pixels(stage)) > 2000
 
 
+def test_sun_is_at_the_time_zones_city():
+    assert [float(v) for v in _sun("/x/zoneinfo/America/Los_Angeles").split(",")] == pytest.approx([34.0522, -118.2428], abs=1e-3)
+    assert [float(v) for v in _sun("/x/zoneinfo/Asia/Ho_Chi_Minh").split(",")] == pytest.approx([10.75, 106.6667], abs=1e-3)
+
+
+@pytest.mark.parametrize("stage", ['<div class="stage"><svg viewBox="0 0 640 400"><rect width="640" height="400"/></svg></div>',
+                                   '<svg class="stage" viewBox="0 0 640 400"><rect width="640" height="400"/></svg>'])
+def test_every_svg_draws_in_ink_by_default(home, stage):
+    built_page(home, one("beat('A'); beat('B');", stage=stage))
+    for mode, want in (("light", (0, 0, 0)), ("dark", (255, 255, 255))):
+        page = on(home, mode=mode)
+        assert shot(page).getpixel((640, 300)) == want
+        page.stop()
+
+
+def test_bytes_and_numbers_in_prose_are_not_colors(home):
+    built_page(home, "<section data-concept='A'><figcaption data-beat='x'>Issue #123 is at 0x7ffe12.</figcaption></section>")
+
+
 def test_color_names_reach_latex_js_p5_tikz_and_mpl(home):
     tikz = "<section data-concept='T'><script type='text/tikz'>\\begin{tikzpicture}\\fill[score] (0,0) rectangle (4,3);\\end{tikzpicture}</script><figcaption data-beat='t'>$\\textcolor{score}{x}$</figcaption></section>"
     mpl = "<section data-concept='M'><script type='text/mpl'>ax.axis('off'); ax.fill_between([0, 1], [1, 1], color=score)</script><figcaption data-beat='m'>c</figcaption></section>"
     svg = one(RECT.replace("'blue'", "bite.color('score')") + "beat('A'); beat('B');")
     p5 = one("new p5(s => { s.setup = () => s.createCanvas(600, 400); s.draw = () => { s.fill(bite.color('score')); s.rect(0, 0, 600, 400); }; }, stage); beat('A'); beat('B');", stage='<div class="stage"></div>').replace("data-concept=\"C\"", "data-concept=\"P\"")
-    p5 = p5.replace('data-concept="C"', 'data-concept="P"')
     built_page(home, LIST + tikz + mpl + svg + p5)
     for mode, rgb in (("light", (0x3f, 0x5f, 0x9e)), ("dark", (0x8a, 0xb4, 0xf0))):
         page = on(home, mode=mode)
@@ -457,6 +476,13 @@ def test_a_loop_beat_repeats_until_left(home):
     page = on(home)
     page.evaluate("bite.go(0)")
     page.wait_for_timeout(700)
+    xs = []
+    for _ in range(12):
+        xs.append(page.evaluate("gsap.getProperty('rect', 'x')"))
+        page.wait_for_timeout(70)
+    assert any(b < a for a, b in zip(xs, xs[1:])) and any(b > a for a, b in zip(xs, xs[1:]))
+    page.keyboard.press("D")
+    page.wait_for_function("location.search && window.bite && bite.ready")
     xs = []
     for _ in range(12):
         xs.append(page.evaluate("gsap.getProperty('rect', 'x')"))
@@ -495,6 +521,9 @@ TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\
     (LIST + one("new THREE.Color(0xff00ff); beat('A'); beat('B');"), "the color 0xff00ff is outside"),
     (LIST + LIST.replace("score", "other").replace("washy", "washz") + "<section data-concept='A'>" + CAP + "</section>", "a second color list"),
     (LIST.replace("#8ab4f0", "#222222") + "<section data-concept='A'>" + CAP + "</section>", "hard to see in dark mode"),
+    (LIST + "\n" + one("d3.select(stage).attr('fill', 'var(--scroe)'); beat('A'); beat('B');"), "bite.html:2: no color named 'scroe'"),
+    (LIST.replace("--score", "--lambda") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
+    (LIST.replace("--score", "--Score") + "<section data-concept='A'>" + CAP + "</section>", "a color is `--name"),
     (LIST.replace("--score", "--grid") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
     (LIST.replace("#3f5f9e", "blue") + "<section data-concept='A'>" + CAP + "</section>", "a color is `--name"),
     ("<section data-concept='A'><figcaption data-beat='x'>$\\textcolor{nope}{x}$</figcaption></section>", "no color named"),

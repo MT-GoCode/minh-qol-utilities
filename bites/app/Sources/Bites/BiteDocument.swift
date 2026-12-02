@@ -5,7 +5,7 @@ import WebKit
 @objc(BiteDocument)
 final class BiteDocument: NSDocument, WKNavigationDelegate {
     /// The beat a newly opened tab should land on, keyed by folder path, set just before opening.
-    static var pendingBeat: [String: String?] = [:]
+    static var pendingBeat: [String: String] = [:]
 
     private(set) var beat: String?
     private var webView: WKWebView!
@@ -37,7 +37,7 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
         titleObservation = webView.observe(\.title) { [weak self] _, _ in
             self?.windowControllers.forEach { $0.synchronizeWindowTitleWithDocumentName() }
         }
-        load(beat: Self.pendingBeat.removeValue(forKey: fileURL!.path) ?? nil)
+        load(beat: Self.pendingBeat.removeValue(forKey: fileURL!.path))
     }
 
     private func load(beat: String?) {

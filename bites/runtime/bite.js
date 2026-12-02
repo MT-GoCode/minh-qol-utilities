@@ -275,7 +275,9 @@
     };
     window.addEventListener('hashchange', () => go(fromHash()));
     await Promise.all([...document.fonts].map(f => f.load()));  // layout is measured before text is first shown
-    go(fromHash(), { instant: !!asked });
+    // A switched page lands on the end state, and a loop keeps looping.
+    const first = fromHash();
+    go(first, { instant: !!asked && !bite.beats[first].caption.hasAttribute('data-loop') });
     bite.ready = true;
   }
 

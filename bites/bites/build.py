@@ -65,9 +65,9 @@ def _pre(tag: str, lang: str, raw: str, first_line: int) -> str:
     return f"{tag}{code.highlight(lang, raw, first_line)}</pre>"
 
 
-def _sun() -> str:
+def _sun(localtime: str) -> str:
     """Latitude and longitude of the time zone's city, from macOS's own time zone table."""
-    zone = os.path.realpath("/etc/localtime").split("/zoneinfo/")[1]
+    zone = localtime.split("/zoneinfo/")[1]
     row = next((l.split("\t") for l in Path("/usr/share/zoneinfo/zone.tab").read_text().splitlines()
                 if l.split("\t")[2:3] == [zone]), None)
     if not row:
@@ -129,7 +129,7 @@ def build(bite: Path) -> str:
 
     fill = {
         "head": title.group(),
-        "sun": _sun(),
+        "sun": _sun(os.path.realpath("/etc/localtime")),
         "palette_css": colors.css(palette),
         "vendor_css": (RUNTIME / "vendor/vendor.css").read_text(),
         "bite_css": (RUNTIME / "bite.css").read_text(),
