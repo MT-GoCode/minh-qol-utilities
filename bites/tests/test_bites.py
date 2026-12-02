@@ -688,6 +688,30 @@ def test_code_block_keeps_its_attributes(home):
     assert "<pre id='mine' class='code x' style='font-size:9px' data-lang='python'>" in page
 
 
+def test_a_moved_label_keeps_its_center_on_the_point(home):
+    built_page(home, one("window.tags = ['x_{i,j}', 'QK^T', '\\\\frac{a}{b}', 'e^x', 'LN'].map((s, i) => bite.tex(stage, s, 100, 60 * i + 60, { size: 18 }));"
+                         "window.at = () => tags.map(t => { const r = t.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });"
+                         "window.k = () => stage.getScreenCTM().a; beat('A'); beat('B', t => t.to(tags, { x: 200, y: 10 }));"))
+    page = on(home)
+    page.evaluate("bite.go(0, { instant: true })")
+    before = page.evaluate("at()")
+    page.evaluate("bite.go(1, { instant: true })")
+    after, k = page.evaluate("[at(), k()]")
+    page.stop()
+    for (x0, y0), (x1, y1) in zip(before, after):
+        assert (x1 - x0, y1 - y0) == pytest.approx((200 * k, 10 * k), abs=0.6)
+
+
+def test_labels_follow_an_svg_that_the_scene_itself_makes_smaller(home):
+    built_page(home, one("const c = d3.select(stage).append('circle').attr('cx', 320).attr('cy', 200).attr('r', 9).node(); const l = bite.tex(stage, 'x', 320, 200);"
+                         "section.querySelector('.side').innerHTML = '<p style=\"width:400px\">side</p>'; window.off = () => { const a = c.getBoundingClientRect(), b = l.getBoundingClientRect();"
+                         "return Math.hypot(a.x + a.width / 2 - b.x - b.width / 2, a.y + a.height / 2 - b.y - b.height / 2); }; beat('A'); beat('B');",
+                         stage='<svg class="stage" viewBox="0 0 640 400"></svg><div class="side"></div>'))
+    page = on(home)
+    assert page.evaluate("off()") < 1
+    page.stop()
+
+
 CAP = "<figcaption data-beat='x'>a</figcaption>"
 TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\n%s</script>"
 
@@ -731,6 +755,11 @@ TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\
     ("<section data-concept='A'><script type='text/mpl'>\nwith beat('y'): ax.plot([1])\n</script>" + CAP + "</section>", "do not match captions"),
     ("<section data-concept='A'>" + TIKZ % ("%% beat: y", "") + CAP + "</section>", "do not match captions"),
     ("<section data-concept='A'>" + TIKZ % ("%% beat: x", "") + CAP.replace("'x'", "'x' data-loop") + "</section>", "loops and nothing in it moves"),
+    (one("const side = section.querySelector('.side'); beat('A'); beat('B', t => t.set(side, { display: 'block' }));", stage='<div class="stage"></div><div class="side" style="display:none;width:400px">s</div>'), "the stage changes size"),
+    ("<section data-concept='A'><script type='text/mpl'>\nbeat('x')\nax.plot([1])\n</script>" + CAP + "</section>", "write `with beat(...):`"),
+    ("<section data-concept='A'><figcaption data-beat='x'>$\\href{x}{y}$</figcaption></section>", "\\href is not allowed"),
+    ("<section data-concept='A'><svg class='stage'></svg><pre data-lang='python'>\n" + "x = " + "1 + " * 40 + "1\n</pre>" + CAP + "</section>", "too big for the stage"),
+    (one("bite.hl(section.querySelector('pre.code'), '1-9'); beat('A'); beat('B');", stage="<pre data-lang='python'>\na = 1\n</pre>"), "bite.hl found nothing"),
     (one("bite.tex(d3.select(stage).append('g').node(), 'x', 0, 0); beat('A'); beat('B');"), "takes the <svg> itself"),
     ("<section data-concept='A'><script type='text/tikz'>\n\\begin{tikzpicture}\n\\node{a};\n\\end{tikzpicture}\n</script><figcaption data-beat='x'>a</figcaption></section>\n<script>\nlet y = 1;\nfoo( }\n</script>", "bite.html:8: Unexpected token"),
 ])

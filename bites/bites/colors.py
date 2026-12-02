@@ -10,7 +10,7 @@ MODES = ("light", "dark")
 RESERVED = {*HARNESS, "np", "plt", "fig", "ax", "beat", *keyword.kwlist, *dir(builtins)}  # a name is also a Python variable
 MIN_CONTRAST = 3  # WCAG 2.1, 1.4.11: graphics against what is next to them
 
-STYLE = re.compile(r"<style>.*?</style>", re.S)
+STYLE = re.compile(r"<style\b.*?</style>", re.S)
 COLOR = re.compile(r"--([a-z]+)\s*:\s*light-dark\(\s*(#(?i:[0-9a-f]{6}))\s*,\s*(#(?i:[0-9a-f]{6}))\s*\)\s*;")
 # Prose and code blocks may hold "#123" or "0x7ffe12". Tags, styles and scripts may not.
 CODE = re.compile(r"(<pre\b[^>]*>)(.*?)(?=</pre>)", re.S)

@@ -41,6 +41,7 @@ np.random.default_rng = lambda seed=None: default_rng(0 if seed is None else see
 
 warnings.filterwarnings("error", message="Glyph")  # a missing glyph draws as an empty box
 frames: list[list] = []
+called: list[str] = []
 
 
 def _svg() -> str:
@@ -49,8 +50,13 @@ def _svg() -> str:
     return buf.getvalue()
 
 
-@contextlib.contextmanager
 def beat(name: str):
+    called.append(name)
+    return _beat(name)
+
+
+@contextlib.contextmanager
+def _beat(name: str):
     yield
     frames.append([name, _svg()])
 
@@ -60,6 +66,8 @@ code = sys.stdin.read()
 try:
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries only the result
         exec(compile(code, "<mpl>", "exec"), {"np": np, "plt": plt, "fig": fig, "ax": ax, "beat": beat, **C})
+    if called != [name for name, _ in frames]:
+        raise ValueError("write `with beat(...):`, a beat holds the lines inside it")
     frames = frames or [[None, _svg()]]
 except Exception as e:
     frame = next((f for f in reversed(traceback.extract_tb(e.__traceback__)) if f.filename == "<mpl>"), None)

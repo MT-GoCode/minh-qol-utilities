@@ -43,18 +43,13 @@ private func loadItems() -> [Item] {
         let m = try! JSONDecoder().decode(Meta.self, from: data)
         let slug = folder.deletingPathExtension().lastPathComponent
         return Item(folder: folder, title: m.title, beats: m.beats.count, built: Date(timeIntervalSince1970: m.built),
-                    haystack: ([slug, m.title] + m.tags + m.beats).joined(separator: " ").lowercased())
+                    haystack: ([slug, m.title] + m.tags).joined(separator: " ").lowercased())
     }.sorted { $0.built > $1.built }
 }
 
-/// Every query character appears in order: "smx" finds "softmax".
+/// Every word of the query is somewhere in the slug, title or tags, as in `bites ls`.
 private func matches(_ query: String, _ haystack: String) -> Bool {
-    var rest = haystack[...]
-    for ch in query.lowercased() where !ch.isWhitespace {
-        guard let i = rest.firstIndex(of: ch) else { return false }
-        rest = rest[rest.index(after: i)...]
-    }
-    return true
+    query.lowercased().split(separator: " ").allSatisfy { haystack.contains($0) }
 }
 
 private struct LauncherView: View {

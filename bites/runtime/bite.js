@@ -39,7 +39,7 @@
       // KaTeX's own would take a list name as a css color and drop it.
       ...Object.fromEntries(['\\color', '\\colorbox', '\\fcolorbox'].map(c => [c, '\\useTextcolor'])),
     },
-    trust: c => c.command === '\\htmlStyle',
+    trust: c => c.command === '\\htmlStyle' || fail(`LaTeX ${c.command} is not allowed`),
     strict: code => (code === 'htmlExtension' ? 'ignore' : 'warn'),
   };
   const renderTex = (src, display) => {
@@ -53,16 +53,18 @@
   // Math for an <svg> lives in an HTML layer that follows the svg's screen transform, so (x, y)
   // and font size are SVG user units. A <foreignObject> cannot do this: WebKit paints its content
   // without the viewBox scale.
-  const layers = new WeakMap();
+  const layers = new Map();
   function svgLayer(svg) {
-    if (layers.has(svg)) return layers.get(svg);
-    const host = svg.closest('section');
-    const layer = el('div', 'bite-svg-layer');
-    host.append(layer);
-    const m = svg.getScreenCTM(), h = host.getBoundingClientRect(), k = h.width / host.offsetWidth;
-    layer.style.transform = `translate(${(m.e - h.left) / k}px, ${(m.f - h.top) / k}px) scale(${m.a / k})`;
-    layers.set(svg, layer);
-    return layer;
+    if (!layers.has(svg)) {
+      layers.set(svg, el('div', 'bite-svg-layer'));
+      svg.closest('section').append(layers.get(svg));
+      place(svg);
+    }
+    return layers.get(svg);
+  }
+  function place(svg) {
+    const host = svg.closest('section'), m = svg.getScreenCTM(), h = host.getBoundingClientRect(), k = h.width / host.offsetWidth;
+    layers.get(svg).style.transform = `translate(${(m.e - h.left) / k}px, ${(m.f - h.top) / k}px) scale(${m.a / k})`;
   }
 
   // A label centered on (x, y): SVG user units for an <svg> parent, CSS pixels for any other element.
@@ -74,6 +76,7 @@
     Object.assign(tag.style, { left: `${x}px`, top: `${y}px`, fontSize: `${size}px` });
     tag.append(renderTex(src, display));
     layer.append(tag);
+    gsap.set(tag, { xPercent: -50, yPercent: -50 });  // not in CSS: GSAP would turn it into pixels and drop it on a move
     return tag;
   };
 
@@ -83,7 +86,7 @@
     const found = m
       ? [...code.querySelectorAll('.line')].slice(+m[1] - 1, +(m[2] || m[1]))
       : [...code.querySelectorAll(`.mark[data-mark="${sel}"]`)];
-    if (!found.length) fail(`bite.hl found nothing for "${sel}"`);
+    if (!found.length || (m && found.length !== (m[2] || m[1]) - m[1] + 1)) fail(`bite.hl found nothing for "${sel}"`);
     return found;
   };
 
@@ -115,6 +118,8 @@
     if (frames && scenes.has(section)) fail(`concept "${name}" has both beat frames and a bite.scene`);
     return { name, section, captions, beatNames: captions.map(c => c.dataset.beat), frames, tl: null };
   }
+
+  const stageSize = c => [...c.section.querySelectorAll('.stage')].map(s => `${getComputedStyle(s).width} ${getComputedStyle(s).height}`).join();
 
   function buildTimeline(c) {
     const tl = gsap.timeline({ paused: true });
@@ -153,6 +158,8 @@
       fail(`concept "${c.name}": animation beats [${names.join(', ')}] do not match captions [${c.beatNames.join(', ')}]`);
     }
     checkMath(c.section);
+    layers.forEach((_, svg) => { if (c.section.contains(svg)) place(svg); });
+    c.size = stageSize(c);
     c.tl = tl;
   }
 
@@ -177,8 +184,11 @@
     if (playing) playing.kill();
     // false: run callbacks too, so an onUpdate redraw sees every seek.
     c.tl.pause().seek(start, false);
-    if (instant) c.tl.seek(end, false);
-    else playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
+    if (instant) {
+      c.tl.seek(end, false);
+      if (stageSize(c) !== c.size) fail(`in "${b.name}" the stage changes size, and labels and canvases do not. Hide things with opacity, not display`);
+    }
+    if (!instant) playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
     cur = i;
     bar.title.replaceChildren(`${c.name} · ${b.name} `, el('span', '', `${i + 1}/${bite.beats.length}`));
     if (shown === b.id) return;  // WebKit allows 100 replaceState calls per 10 s

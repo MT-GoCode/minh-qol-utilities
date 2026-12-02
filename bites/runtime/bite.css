@@ -40,6 +40,7 @@ pre.code {
   padding: 1em 1.2em;
   font: 15px/1.6 'JetBrains Mono', ui-monospace, monospace;
 }
+.bite-stage-area > pre.code:not(:only-child) { max-width: 60%; }
 pre.code .line { display: block; padding: 0 .4em; margin: 0 -.4em; border-radius: 3px; }
 pre.code .mark { border-radius: 3px; }
 /* Code has the same shape in both modes: the two styles differ in color only. */
@@ -47,7 +48,7 @@ pre.code span { font-weight: inherit !important; font-style: inherit !important;
 
 .katex { font-size: 1.05em; }
 .bite-svg-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; pointer-events: none; }
-.bite-tex-abs { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; line-height: 1; pointer-events: auto; }
+.bite-tex-abs { position: absolute; white-space: nowrap; line-height: 1; pointer-events: auto; }
 .bite-tex-abs .katex { font-size: 1em; }
 
 .bite-bar {

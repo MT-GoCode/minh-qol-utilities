@@ -88,7 +88,7 @@ def _lost(beat: str, a: str, b: str, png_a: bytes, png_b: bytes) -> str | None:
     near_b = _over(png_b, b, SEEN).filter(ImageFilter.MaxFilter(2 * REACH + 1))
     box = ImageChops.subtract(_over(png_a, a, CLEAR), near_b).getbbox()
     return box and (f"{beat}: something drawn at x {box[0]} to {box[2]}, y {box[1]} to {box[3]} shows in {a} mode and not in "
-                    f"{b} mode. Its color there is the background's (a color from outside the list, an unlit face), "
+                    f"{b} mode. Its color there is the background's (a color from outside the list, a wash too close to it, an unlit face), "
                     f"or it is drawn by a clock or an unseeded random number")
 
 
