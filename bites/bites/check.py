@@ -1,56 +1,59 @@
-"""Loads a built bite in headless WebKit, fails on any error, and screenshots every beat."""
+"""Loads a built bite in headless WebKit, fails on any error, and screenshots every beat into one grid."""
+import io
 import math
 from pathlib import Path
 
-from PIL import Image
-from playwright.sync_api import sync_playwright
+from PIL import Image, ImageDraw, ImageFont
+from playwright.sync_api import Error, sync_playwright
 
 from . import BiteError
 
-VIEW = {"width": 1280, "height": 800}
-# 3 x 2 tiles of 640 x 400. Claude scales an image to at most 1568 px on the long side, which keeps
-# each tile about 520 px wide: the bar text and labels stay readable.
-COLS, ROWS, TILE = 3, 2, (640, 400)
+VIEW = {"width": 1280, "height": 800}  # the runtime's fixed page size (bite.css)
+COLS, TILE, GAP, STRIP = 3, (640, 400), 8, 32
 
 
-def check(index: Path, out: Path) -> tuple[list[str], list[Path]]:
+def check(index: Path) -> dict[str, bytes]:
+    """Beat id -> PNG of that beat at its end state."""
     errors: list[str] = []
-    for old in [*out.glob("shot-*.png"), *out.glob("grid-*.png")]:
-        old.unlink()
+    shots: dict[str, bytes] = {}
+
+    def route(r):
+        if r.request.url.startswith(("file:", "data:", "blob:")):
+            r.continue_()
+        else:
+            errors.append(f"network request to {r.request.url}: a bite must be standalone")
+            r.abort()
+
     with sync_playwright() as p:
         browser = p.webkit.launch()
         page = browser.new_page(viewport=VIEW)
+        page.route("**/*", route)
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: m.type == "error" and errors.append(m.text))
-        page.goto(index.as_uri())
-        page.wait_for_function("window.bite && (window.bite.ready || window.bite.error)")
-        if errors or page.evaluate("bite.error"):
-            raise BiteError("page failed:\n  " + "\n  ".join(dict.fromkeys(errors or [page.evaluate("bite.error")])))
-        ids = page.evaluate("bite.beats.map(b => b.id)")
-        shots = []
-        for i in range(len(ids)):
-            page.evaluate("i => bite.go(i, { instant: true })", i)
-            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-            shot = out / f"shot-{i + 1:02d}.png"
-            page.screenshot(path=shot)
-            shots.append(shot)
+        try:
+            page.goto(index.as_uri())
+            page.wait_for_function("window.bite && (bite.ready || bite.error)")
+            ids = page.evaluate("bite.beats.map(b => b.id)")
+            for i, beat in enumerate([] if errors else ids):
+                page.evaluate("i => bite.go(i, { instant: true })", i)
+                page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                shots[beat] = page.screenshot()
+            if failed := page.evaluate("bite.error"):
+                errors.append(failed)
+        except Error as e:
+            errors.append(e.message)
         browser.close()
     if errors:
         raise BiteError("page failed:\n  " + "\n  ".join(dict.fromkeys(errors)))
-    return ids, _grids(shots, out)
+    return shots
 
 
-def _grids(shots: list[Path], out: Path) -> list[Path]:
-    per = COLS * ROWS
-    grids = []
-    for g in range(math.ceil(len(shots) / per)):
-        chunk = shots[g * per:(g + 1) * per]
-        rows = math.ceil(len(chunk) / COLS)
-        sheet = Image.new("RGB", (TILE[0] * COLS + 8 * (COLS - 1), TILE[1] * rows + 8 * (rows - 1)), "#8a877d")
-        for k, shot in enumerate(chunk):
-            tile = Image.open(shot).convert("RGB").resize(TILE, Image.LANCZOS)
-            sheet.paste(tile, ((k % COLS) * (TILE[0] + 8), (k // COLS) * (TILE[1] + 8)))
-        path = out / f"grid-{g + 1}.png"
-        sheet.save(path)
-        grids.append(path)
-    return grids
+def grid(shots: list[bytes], status: str) -> Image.Image:
+    rows = math.ceil(len(shots) / COLS)
+    cols = min(COLS, len(shots))
+    sheet = Image.new("RGB", (cols * (TILE[0] + GAP) - GAP, STRIP + rows * (TILE[1] + GAP) - GAP), "#8a877d")
+    ImageDraw.Draw(sheet).text((10, 5), status, fill="white", font=ImageFont.load_default(size=18))
+    for k, shot in enumerate(shots):
+        at = (k % COLS * (TILE[0] + GAP), STRIP + k // COLS * (TILE[1] + GAP))
+        sheet.paste(Image.open(io.BytesIO(shot)).convert("RGB").resize(TILE, Image.LANCZOS), at)
+    return sheet

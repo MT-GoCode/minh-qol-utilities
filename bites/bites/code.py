@@ -29,12 +29,14 @@ def _class(ttype) -> str:
 
 
 def highlight(lang: str, raw: str, first_line: int) -> str:
-    raw = raw.removeprefix("\n").rstrip()
+    if raw.startswith("\n"):
+        raw, first_line = raw[1:], first_line + 1
+    raw = raw.rstrip()
     plain, marks, pos = [], [], 0
     for m in MARK.finditer(raw):
         named = NAME.fullmatch(m.group(1))
         if not named:
-            line = first_line + raw.count("\n", 0, m.start()) + 1
+            line = first_line + raw.count("\n", 0, m.start())
             raise BiteError(f"bite.html:{line}: a mark is ⟦name:text⟧ with a lowercase name, got ⟦{m.group(1)}⟧")
         plain.append(raw[pos:m.start()])
         start = sum(map(len, plain))
@@ -43,6 +45,9 @@ def highlight(lang: str, raw: str, first_line: int) -> str:
         pos = m.end()
     plain.append(raw[pos:])
     code = "".join(plain)
+    if stray := re.search("[⟦⟧]", code):
+        line = first_line + code.count("\n", 0, stray.start())
+        raise BiteError(f"bite.html:{line}: an unclosed or nested ⟦name:text⟧ mark")
     try:
         lexer = get_lexer_by_name(lang, stripnl=False, ensurenl=False)
     except ClassNotFound:

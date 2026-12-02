@@ -12,14 +12,14 @@ enum Bites {
     }
 
     static func link(_ folder: URL, beat: String?) -> String {
-        let base = folder.deletingLastPathComponent() == home
+        let base = folder.resolvingSymlinksInPath().deletingLastPathComponent().path == home.path
             ? "bite://\(folder.deletingPathExtension().lastPathComponent)"
             : folder.absoluteString
         return base + (beat.map { "#\($0)" } ?? "")
     }
 
     /// One tab per bite: an open bite is focused and reloaded, anything else opens a new tab.
-    static func open(_ url: URL) {
+    static func open(_ url: URL, then done: @escaping () -> Void = {}) {
         guard let (folder, beat) = resolve(url),
               FileManager.default.fileExists(atPath: folder.appendingPathComponent("index.html").path) else {
             let alert = NSAlert()
@@ -30,11 +30,12 @@ enum Bites {
         }
         if let doc = NSDocumentController.shared.document(for: folder) as? BiteDocument {
             doc.reveal(beat: beat)
-            return
+            return done()
         }
         BiteDocument.pendingBeat[folder.path] = beat
         NSDocumentController.shared.openDocument(withContentsOf: folder, display: true) { _, _, error in
             if let error { NSApp.presentError(error) }
+            done()
         }
     }
 }
@@ -43,10 +44,10 @@ enum Bites {
 enum Session {
     static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Bites/session.json")
-    static var quitting = false
+    static var frozen = false
 
     static func save() {
-        guard !quitting else { return }
+        guard !frozen else { return }
         var seen = Set<ObjectIdentifier>(), links: [String] = []
         for window in NSApp.windows {
             for tab in window.tabGroup?.windows ?? [window] {
@@ -64,11 +65,24 @@ enum Session {
     static func restore() {
         guard let data = try? Data(contentsOf: file) else { return }
         // A bite deleted since the last session is not reopened.
-        for link in try! JSONDecoder().decode([String].self, from: data) {
-            if let url = URL(string: link), let (folder, _) = Bites.resolve(url),
-               FileManager.default.fileExists(atPath: folder.appendingPathComponent("index.html").path) {
-                Bites.open(url)
-            }
+        let urls = try! JSONDecoder().decode([String].self, from: data).compactMap(URL.init(string:)).filter {
+            Bites.resolve($0).map { FileManager.default.fileExists(atPath: $0.folder.appendingPathComponent("index.html").path) } ?? false
+        }
+        frozen = true
+        openInOrder(urls[...])
+    }
+
+    private static func openInOrder(_ urls: ArraySlice<URL>) {
+        guard let next = urls.first else {
+            frozen = false
+            save()
+            return
+        }
+        let previous = NSDocumentController.shared.documents.last?.windowControllers.first?.window
+        Bites.open(next) {
+            let opened = NSDocumentController.shared.documents.last?.windowControllers.first?.window
+            if let previous, let opened, previous !== opened { previous.addTabbedWindow(opened, ordered: .above) }
+            openInOrder(urls.dropFirst())
         }
     }
 }
@@ -84,11 +98,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if NSDocumentController.shared.documents.isEmpty { Launcher.show() }
     }
 
-    func application(_ application: NSApplication, open urls: [URL]) { urls.forEach(Bites.open) }
+    func application(_ application: NSApplication, open urls: [URL]) { urls.forEach { Bites.open($0) } }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Session.save()
-        Session.quitting = true
+        Session.frozen = true
         return .terminateNow
     }
 

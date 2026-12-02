@@ -3,7 +3,7 @@
   const scenes = new Map();
   const slug = s => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const fail = msg => { throw new Error(`bite: ${msg}`); };
-  const el = (tag, cls, html) => Object.assign(document.createElement(tag), cls ? { className: cls } : {}, html ? { innerHTML: html } : {});
+  const el = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
   const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
   const bite = window.bite = { ready: false, error: null, beats: [] };
@@ -36,12 +36,8 @@
     const host = svg.closest('section');
     const layer = el('div', 'bite-svg-layer');
     host.append(layer);
-    const place = () => {
-      const m = svg.getScreenCTM(), h = host.getBoundingClientRect();
-      layer.style.transform = `translate(${m.e - h.left}px, ${m.f - h.top}px) scale(${m.a})`;
-    };
-    new ResizeObserver(place).observe(svg);
-    place();
+    const m = svg.getScreenCTM(), h = host.getBoundingClientRect(), k = h.width / host.offsetWidth;
+    layer.style.transform = `translate(${(m.e - h.left) / k}px, ${(m.f - h.top) / k}px) scale(${m.a / k})`;
     layers.set(svg, layer);
     return layer;
   }
@@ -116,6 +112,7 @@
     if (!sameList(names, c.beatNames)) {
       fail(`concept "${c.name}": animation beats [${names.join(', ')}] do not match captions [${c.beatNames.join(', ')}]`);
     }
+    checkMath(c.section);
     c.tl = tl;
   }
 
@@ -127,6 +124,8 @@
     concepts.forEach(x => x.section.classList.toggle('on', x === c));
     c.captions.forEach(x => x.classList.toggle('on', x === b.caption));
     if (!c.tl) buildTimeline(c);
+    const box = b.caption.parentElement;
+    if (box.scrollHeight > box.clientHeight) fail(`the caption of "${b.name}" is too long for its box`);
     const next = bite.beats[i + 1];
     const start = c.tl.labels[b.name];
     const end = next && next.concept === c ? c.tl.labels[next.name] : c.tl.duration();
@@ -135,7 +134,7 @@
     if (instant) c.tl.seek(end);
     else playing = c.tl.tweenFromTo(start, end);
     cur = i;
-    bar.title.innerHTML = `${c.name} · ${b.name} <span>${i + 1}/${bite.beats.length}</span>`;
+    bar.title.replaceChildren(`${c.name} · ${b.name} `, el('span', '', `${i + 1}/${bite.beats.length}`));
     history.replaceState(null, '', `#${b.id}`);
     if (window.webkit && window.webkit.messageHandlers.bite) window.webkit.messageHandlers.bite.postMessage(b.id);
   }
@@ -143,7 +142,7 @@
 
   function makeBar() {
     const nav = el('nav', 'bite-bar');
-    const btn = (cls, html, on) => { const b = el('button', cls, html); b.addEventListener('click', on); nav.append(b); return b; };
+    const btn = (cls, text, on) => { const b = el('button', cls, text); b.addEventListener('click', on); nav.append(b); return b; };
     btn('bite-prev', '‹', () => go(cur - 1));
     const title = btn('bite-title', '', () => toggleJump());
     btn('bite-next', '›', () => go(cur + 1));
@@ -174,19 +173,31 @@
     if (act) { e.preventDefault(); act(); }
   }
 
-  async function init() {
-    renderMathInElement(document.body, {
-      delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
-      throwOnError: true,
-      errorCallback: (msg, err) => { throw err; },
-    });
-    // auto-render leaves unbalanced math as plain text, so any '$' left in prose is a defect.
-    const prose = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+  // auto-render skips SVG text and leaves unbalanced math as plain text, so any '$' left is a defect.
+  function checkMath(root) {
+    const prose = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode: n => n.parentElement.closest('pre, code, script, style, .katex') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
     for (let n; (n = prose.nextNode());) {
-      if (n.data.includes('$')) fail(`unrendered math near "${n.data.trim().slice(0, 60)}"`);
+      if (n.data.includes('$')) fail(`unrendered math near "${n.data.trim().slice(0, 60)}" (in an svg, use bite.tex)`);
     }
+  }
+
+  // Every bite is laid out at one fixed size and scaled to the window, so it always looks as checked.
+  const fit = () => document.body.style.setProperty('--k', Math.min(innerWidth / 1280, innerHeight / 800));
+
+  async function init() {
+    fit();
+    window.addEventListener('resize', fit);
+    const raw = document.querySelector('script[type^="text/"]:not([type="text/javascript"]), pre[data-lang]:not(.code)');
+    if (raw) fail(`the build did not recognize this block: ${raw.outerHTML.slice(0, 80)}`);
+    renderMathInElement(document.body, {
+      delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
+      ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option', 'svg'],
+      throwOnError: true,
+      errorCallback: (msg, err) => { throw err; },
+    });
+    checkMath(document.body);
     const sections = [...document.querySelectorAll('body > section')];
     if (!sections.length) fail('a bite needs at least one <section data-concept="...">');
     sections.forEach(s => concepts.push(layout(s)));
@@ -201,7 +212,11 @@
     document.querySelectorAll('.bite-captions').forEach(box => box.addEventListener('click', () => {
       if (getSelection().isCollapsed) go(cur + 1);
     }));
-    const fromHash = () => Math.max(0, ids.indexOf(decodeURIComponent(location.hash.slice(1))));
+    const fromHash = () => {
+      const id = decodeURIComponent(location.hash.slice(1)), i = ids.indexOf(id);
+      if (id && i < 0) bite.toast(`This bite has no beat "${id}"`);
+      return Math.max(0, i);
+    };
     window.addEventListener('hashchange', () => go(fromHash()));
     await document.fonts.ready;
     go(fromHash());

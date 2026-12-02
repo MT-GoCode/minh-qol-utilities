@@ -1,7 +1,8 @@
-"""bite.html -> index.html (standalone) + .build/{meta.json, shot-NN.png, grid-N.png, cache/}."""
+"""bite.html -> index.html (standalone) + .build/{meta.json, grid.png, shots/, cache/}."""
 import hashlib
 import html
 import json
+import os
 import re
 import subprocess
 import sys
@@ -11,12 +12,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import RUNTIME, BiteError, code, tikz
-from .check import check
+from .check import check, grid
 
-BLOCK = re.compile(r'<script type="text/(tikz|mpl)">(.*?)</script>|<pre data-lang="([^"]+)">(.*?)</pre>', re.S)
+# A block these patterns miss stays raw in the page, and the runtime fails on it.
+BLOCK = re.compile(r"""<script\b[^>]*\btype=["']?text/(tikz|mpl)\b[^>]*>(.*?)</script>"""
+                   r"""|<pre\b[^>]*\bdata-lang=["']?([^"'\s>]+)[^>]*>(.*?)</pre>""", re.S)
 TITLE = re.compile(r"<title>(.*?)</title>", re.S)
-HEAD = re.compile(r'<title>.*?</title>|<meta name="tags"[^>]*>', re.S)
-TAGS = re.compile(r'<meta name="tags" content="([^"]*)"')
+META = re.compile(r"""<meta\b[^>]*\bname=["']?tags\b[^>]*>""")
+CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
 COMPILERS = {"tikz": Path(tikz.__file__), "mpl": Path(__file__).with_name("mpl_runner.py")}
 
 
@@ -31,9 +34,9 @@ def _mpl(block: str, first_line: int) -> list[tuple[str | None, str]]:
 
 def _svg(svg: str, prefix: str) -> str:
     svg = re.sub(r"<\?xml.*?\?>|<!DOCTYPE.*?>|<!--.*?-->", "", svg, flags=re.S).strip()
-    svg = re.sub(r'\bid="([^"]+)"', rf'id="{prefix}-\1"', svg)
-    svg = re.sub(r'href="#([^"]+)"', rf'href="#{prefix}-\1"', svg)
-    return re.sub(r"url\(#([^)]+)\)", rf"url(#{prefix}-\1)", svg)
+    svg = re.sub(r"""(\bid=["'])""", rf"\g<1>{prefix}-", svg)
+    svg = re.sub(r"""(href=["']#)""", rf"\g<1>{prefix}-", svg)
+    return re.sub(r"(url\(#)", rf"\g<1>{prefix}-", svg)
 
 
 def _frames_html(frames: list, key: str) -> str:
@@ -44,12 +47,14 @@ def _frames_html(frames: list, key: str) -> str:
     return f'<div class="stage bite-frames">{inner}</div>'
 
 
-def build(bite: Path) -> dict:
+def build(bite: Path) -> str:
     t0 = time.time()
     src = (bite / "bite.html").read_text()
     title = TITLE.search(src)
     if not title:
         raise BiteError("bite.html: needs a <title>")
+    meta_tag = META.search(src)
+    tags = CONTENT.search(meta_tag.group()).group(2) if meta_tag else ""
     out = bite / ".build"
     cache = out / "cache"
     cache.mkdir(parents=True, exist_ok=True)
@@ -82,10 +87,11 @@ def build(bite: Path) -> dict:
             parts.append(code.highlight(m.group(3), m.group(4), src.count("\n", 0, m.start(4)) + 1))
         pos = m.end()
     parts.append(src[pos:])
-    body = HEAD.sub("", "".join(parts))
+    page_src = "".join(parts)
+    body = META.sub("", TITLE.sub("", page_src, count=1), count=1)
 
     fill = {
-        "head": "\n".join(HEAD.findall(src)),
+        "head": title.group(),
         "vendor_css": (RUNTIME / "vendor/vendor.css").read_text(),
         "bite_css": (RUNTIME / "bite.css").read_text(),
         "code_css": code.css(),
@@ -95,16 +101,34 @@ def build(bite: Path) -> dict:
     }
     page = re.sub(r"\{\{(\w+)\}\}", lambda m: fill[m.group(1)], (RUNTIME / "template.html").read_text())
     index = bite / "index.html"
-    index.write_text(page)
-
-    beats, grids = check(index, out)
-    tags = TAGS.search(src)
+    draft = bite / ".index.html"  # replaces the last good page only when it passes
+    draft.write_text(page)
+    try:
+        shots = check(draft)
+    except BiteError:
+        draft.unlink()
+        raise
+    os.replace(draft, index)
+    beats = list(shots)
+    kept = out / "shots"
+    kept.mkdir(exist_ok=True)
+    before = {p.stem: p.read_bytes() for p in kept.glob("*.png")}
+    names = {b: b.replace("/", " ") for b in beats}
+    changed = [b for b in beats if before.get(names[b]) != shots[b]] or beats
+    for old in kept.glob("*.png"):
+        old.unlink()
+    for b in beats:
+        (kept / f"{names[b]}.png").write_bytes(shots[b])
     meta = {
         "title": html.unescape(title.group(1).strip()),
-        "tags": [t.strip() for t in tags.group(1).split(",") if t.strip()] if tags else [],
+        "tags": [t.strip() for t in html.unescape(tags).split(",") if t.strip()],
         "beats": beats,
         "built": time.time(),
     }
-    (out / "meta.json").write_text(json.dumps(meta, indent=1))
-    return {**meta, "grids": grids, "compiled": len(fresh), "cached": len(jobs) - len(fresh),
-            "seconds": time.time() - t0}
+    part = out / "meta.json.part"
+    part.write_text(json.dumps(meta, indent=1))
+    os.replace(part, out / "meta.json")
+    status = (f"built bite://{bite.stem} | {len(changed)} of {len(beats)} beats shown | {len(fresh)} blocks compiled, "
+              f"{len(jobs) - len(fresh)} cached | {time.time() - t0:.1f}s")
+    grid([shots[b] for b in changed], status).save(out / "grid.png")
+    return status

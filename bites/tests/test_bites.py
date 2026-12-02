@@ -1,5 +1,8 @@
+import base64
 import io
 import json
+import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -24,8 +27,9 @@ BEATS = {
 }
 
 
-def bites(home: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([CLI, *args], capture_output=True, text=True, env={"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"})
+def bites(home: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
+    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", **env}
+    return subprocess.run([CLI, *args], capture_output=True, text=True, env=env)
 
 
 def copy(home: Path, name: str) -> Path:
@@ -50,17 +54,43 @@ def test_highlight_marks_cross_tokens_and_lines():
 
 # ---------------------------------------------------------------- build each example
 
+def ink(img: Image.Image) -> int:
+    """Pixels that differ from the paper background."""
+    flat = Image.new("RGB", img.size, "#faf9f5")
+    return sum(ImageChops.difference(img, flat).convert("L").point(lambda v: v > 12 and 255).histogram()[1:])
+
+
+STAGE, CAPTION = (0, 0, 1280, 590), (0, 595, 1280, 750)
+
+
 @pytest.mark.parametrize("name", BEATS)
-def test_example_builds_and_checks(home, name):
+def test_example_builds_and_shows_every_beat(home, name):
     bite = copy(home, name)
     r = bites(home, "build", name)
     assert r.returncode == 0, r.stderr
-    meta = json.loads((bite / ".build/meta.json").read_text())
-    assert meta["beats"] == BEATS[name]
-    assert len(list((bite / ".build").glob("shot-*.png"))) == len(BEATS[name])
-    grids = [Path(l.removeprefix("grid: ")) for l in r.stdout.splitlines() if l.startswith("grid: ")]
-    assert len(grids) == 1 and grids[0].exists()
-    assert f"bite://{name}" in r.stdout
+    assert json.loads((bite / ".build/meta.json").read_text())["beats"] == BEATS[name]
+    shots = [Image.open(bite / ".build/shots" / f"{b.replace('/', ' ')}.png").convert("RGB") for b in BEATS[name]]
+    for shot in shots:
+        assert ink(shot.crop(STAGE)) > 1000
+        assert ink(shot.crop(CAPTION)) > 1000
+    for a, b in zip(shots, shots[1:]):
+        assert ImageChops.difference(a.crop(STAGE), b.crop(STAGE)).getbbox()
+    grid = Image.open(bite / ".build/grid.png").convert("RGB")
+    for k, shot in enumerate(shots):
+        tile = grid.crop((k * 648, 32, k * 648 + 640, 432))
+        assert ImageChops.difference(tile, shot.resize((640, 400), Image.LANCZOS)).getbbox() is None
+
+
+def test_rebuild_shows_only_changed_beats_and_claude_gets_a_picture(home):
+    bite = copy(home, "sigmoid")
+    assert "2 of 2 beats shown" in bites(home, "build", "sigmoid").stdout
+    src = bite / "bite.html"
+    src.write_text(src.read_text().replace("Its slope is", "The slope is"))
+    assert "1 of 2 beats shown" in bites(home, "build", "sigmoid").stdout
+    assert Image.open(bite / ".build/grid.png").size == (640, 432)
+    out = bites(home, "build", "sigmoid", CLAUDECODE="1").stdout
+    jpeg = Image.open(io.BytesIO(base64.b64decode(out.removeprefix("data:image/jpeg;base64,"), validate=True)))
+    assert jpeg.size == (1288, 432)
 
 
 def test_cache_recompiles_only_changed_blocks(home):
@@ -72,6 +102,41 @@ def test_cache_recompiles_only_changed_blocks(home):
     src.write_text(src.read_text().replace("{Attention}", "{Self-attention}"))
     assert "1 blocks compiled, 0 cached" in bites(home, "build", "residual").stdout
     assert len(list((bite / ".build/cache").glob("*.json"))) == 1
+
+
+def built_page(home: Path, body: str):
+    bite = home / "t.bite"
+    bite.mkdir(exist_ok=True)
+    (bite / "bite.html").write_text("<title>t</title>" + body)
+    r = bites(home, "build", "t")
+    assert r.returncode == 0, r.stderr
+    return (bite / "index.html").read_text()
+
+
+def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
+    page = built_page(home, r"""<section data-concept="T"><script type='text/tikz' id="x">
+\begin{tikzpicture}[scale=1.3]
+  \node[draw] (a) {A};
+%% beat: One
+  \draw (0,0) -- (1,1);
+%% beat: Two
+  \begin{scope}[on background layer]\fill[red, fill opacity=0.5] (-3,-3) rectangle (4,4);\end{scope}
+\end{tikzpicture}</script><figcaption data-beat="One">a</figcaption><figcaption data-beat="Two">b</figcaption></section>""")
+    frames = re.findall(r"<div data-beat=.*?</svg></div>", page, re.S)
+    assert len(frames) == 2
+    boxes = [re.search(r"viewBox='([^']+)'", f).group(1) for f in frames]
+    assert boxes[0] == boxes[1]
+    assert "#f00" not in frames[0] and "#f00" in frames[1]
+
+
+def test_two_tikz_blocks_do_not_share_ids(home):
+    block = r"<section data-concept='C%d'><script type='text/tikz'>\begin{tikzpicture}\node{%s};\end{tikzpicture}</script><figcaption data-beat='B'>c</figcaption></section>"
+    page = built_page(home, block % (1, "abc") + block % (2, r"\textsf{abc}"))
+    svgs = re.findall(r'<div class="stage bite-figure">(<svg.*?</svg>)', page, re.S)
+    ids = [set(re.findall(r"""\bid=["']([^"']+)""", s)) for s in svgs]
+    assert len(ids) == 2 and all(ids) and not ids[0] & ids[1]
+    for s, own in zip(svgs, ids):
+        assert set(re.findall(r"""href=["']#([^"']+)""", s)) <= own
 
 
 # ---------------------------------------------------------------- each defect fails the build exactly
@@ -89,6 +154,14 @@ def line_of(bite: Path, text: str) -> int:
     ("residual", r"\draw[->] (ln1) -- (attn);", r"\drawx[->] (ln1) -- (attn);", "TikZ: Undefined control sequence"),
     ("sigmoid", "s = 1 / (1 + np.exp(-x))", "s = 1 / (1 + np.exq(-x))", "mpl: AttributeError"),
     ("rotation", "beat('Rotate'", "beat('Spin'", "do not match captions"),
+    ("softmax", "⟦exp:np.exp(s)⟧", "⟦exp:np.exp(s)", "an unclosed or nested"),
+    ("softmax", "bite.hl(code, 'sum')", "bite.hl(code, 'nope')", "bite.hl found nothing"),
+    ("softmax", "const svg = d3.select(stage);", "const svg = d3.select(stage); svg.append('text').text('$x^2$');", "unrendered math"),
+    ("softmax", "The four bars now add to exactly 1.", "The four bars now add to exactly 1. " * 12, "too long for its box"),
+    ("softmax", "<pre data-lang=", "<img src='https://example.com/a.png'><pre data-lang=", "must be standalone"),
+    ("softmax", '<pre data-lang="python">', '<pre data-lang = "python">', "did not recognize this block"),
+    ("sigmoid", "s = 1 / (1 + np.exp(-x))", "s = 1 / (1 + np.exp(-x)", "mpl: SyntaxError"),
+    ("sigmoid", 'label=r"$\\sigma(x)$"', 'label="\U00013000"', "mpl: UserWarning"),
 ])
 def test_defect_fails_build(home, name, find, replace, expect):
     bite = copy(home, name)
@@ -99,7 +172,7 @@ def test_defect_fails_build(home, name, find, replace, expect):
     r = bites(home, "build", name)
     assert r.returncode != 0
     assert expect in r.stderr, r.stderr
-    if "TikZ" in expect or "mpl" in expect or "mark" in expect:
+    if any(k in expect for k in ("TikZ", "mpl: A", "mpl: S", "mark", "nested")):
         assert f"bite.html:{line}:" in r.stderr, r.stderr
 
 
@@ -171,24 +244,102 @@ def test_code_marks_and_lines_are_addressable(softmax_page):
         "    e = np.exp(s)", "    return e / e.sum()"]
 
 
-# ---------------------------------------------------------------- Bites.app
+def test_a_failed_build_keeps_the_last_good_page(home):
+    bite = copy(home, "softmax")
+    assert bites(home, "build", "softmax").returncode == 0
+    good = (bite / "index.html").read_text()
+    src = bite / "bite.html"
+    src.write_text(src.read_text().replace("const total =", "const total = nope +"))
+    assert bites(home, "build", "softmax").returncode != 0
+    assert (bite / "index.html").read_text() == good
+    assert not (bite / ".index.html").exists()
 
-@pytest.mark.skipif(not (Path.home() / "Applications/Bites.app").exists(), reason="Bites.app is not installed")
-def test_open_twice_gives_one_tab():
-    real = Path.home() / "bites"
-    slug = f"zz-test-{time.time_ns()}"
-    bite = Path(shutil.copytree(EXAMPLES / "sigmoid.bite", real / f"{slug}.bite"))
-    session = Path.home() / "Library/Application Support/Bites/session.json"
-    try:
-        assert bites(real, "build", slug).returncode == 0
-        for target in (slug, f"bite://{slug}#sigmoid/derivative"):
-            assert bites(real, "open", target).returncode == 0
-        link = f"bite://{slug}#sigmoid/derivative"
-        links, deadline = [], time.time() + 10
-        while time.time() < deadline and link not in links:
+
+def test_print_in_mpl_is_harmless(home):
+    bite = copy(home, "sigmoid")
+    src = bite / "bite.html"
+    src.write_text(src.read_text().replace("x = np.linspace(-6, 6, 400)", "x = np.linspace(-6, 6, 400); print('hi')"))
+    assert bites(home, "build", "sigmoid").returncode == 0
+
+
+def test_ls_matches_all_words_and_open_needs_a_built_bite(home):
+    copy(home, "softmax")
+    assert bites(home, "build", "softmax").returncode == 0
+    assert "softmax" in bites(home, "ls", "softmax", "attention").stdout
+    assert bites(home, "ls", "softmax", "zebra").stdout == ""
+    r = bites(home, "open", "bite://missing#a/b")
+    assert r.returncode != 0 and "does not exist" in r.stderr
+
+
+def test_page_scales_as_a_whole(softmax_page):
+    page = softmax_page
+    page.set_viewport_size({"width": 640, "height": 400})
+    page.wait_for_timeout(200)
+    box = page.evaluate("(() => { const r = document.body.getBoundingClientRect(); return [r.x, r.y, r.width, r.height] })()")
+    assert box == [0, 0, 640, 400]
+
+
+# ---------------------------------------------------------------- Bites.app, built from this checkout, isolated home
+
+LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+
+@pytest.fixture
+def app(tmp_path):
+    source = EXAMPLES.parent / "app"
+    subprocess.run([source / "build.sh"], check=True, capture_output=True)
+    bundle = Path(shutil.copytree(source / "build/Bites.app", tmp_path / "BitesTest.app"))
+    plist = bundle / "Contents/Info.plist"
+    info = plistlib.loads(plist.read_bytes())
+    info["CFBundleIdentifier"] = "com.minh.bites.test"
+    del info["CFBundleURLTypes"]  # the real app stays the only handler of bite://
+    plist.write_bytes(plistlib.dumps(info))
+    subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True, capture_output=True)
+    home = tmp_path / "home"
+    (home / "bites").mkdir(parents=True)
+    process = []
+
+    def launch():
+        process.append(subprocess.Popen([bundle / "Contents/MacOS/Bites"], env={**os.environ, "CFFIXED_USER_HOME": str(home)}))
+
+    def quit_app():
+        process[-1].terminate()
+        process[-1].wait(10)
+
+    def send(*targets):
+        subprocess.run(["open", "-g", "-a", bundle, *targets], check=True)
+
+    def session(until):
+        file, deadline, links = home / "Library/Application Support/Bites/session.json", time.time() + 10, None
+        while time.time() < deadline:
+            links = json.loads(file.read_text()) if file.exists() else None
+            if links == until:
+                break
             time.sleep(0.2)
-            links = json.loads(session.read_text()) if session.exists() else []
-        assert link in links
-        assert sum(l.startswith(f"bite://{slug}") for l in links) == 1
-    finally:
-        shutil.rmtree(bite)
+        return links
+
+    yield home, launch, quit_app, send, session
+    if process and process[-1].poll() is None:
+        quit_app()
+    subprocess.run([LSREGISTER, "-u", bundle], capture_output=True)
+
+
+def test_app_keeps_one_tab_per_bite_and_restores_tabs_in_order(app):
+    home, launch, quit_app, send, session = app
+    for name in ("softmax", "descent", "sigmoid"):
+        copy(home / "bites", name)
+        assert bites(home / "bites", "build", name).returncode == 0
+    launch()
+    time.sleep(1)
+    links = []
+    for name in ("softmax", "descent", "sigmoid"):
+        send(home / f"bites/{name}.bite")
+        links.append(f"bite://{name}#{BEATS[name][0]}")
+        assert session(links) == links
+    send("bite://softmax#softmax/normalize")
+    links[0] = "bite://softmax#softmax/normalize"
+    assert session(links) == links
+    quit_app()
+    launch()
+    time.sleep(3)
+    assert session(links) == links

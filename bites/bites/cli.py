@@ -1,5 +1,8 @@
 import argparse
+import base64
+import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -8,31 +11,37 @@ from pathlib import Path
 from . import HOME, BiteError
 
 
-def _bite(arg: str) -> Path:
+def _bite(arg: str, needs: str) -> Path:
     path = Path(arg).expanduser()
     bite = path if path.suffix == ".bite" else HOME / f"{arg}.bite"
-    if not (bite / "bite.html").exists():
-        sys.exit(f"bites: no bite at {bite} (expected {bite / 'bite.html'})")
+    if not (bite / needs).exists():
+        sys.exit(f"bites: {bite / needs} does not exist")
     return bite.resolve()
 
 
 def cmd_build(args) -> None:
     from .build import build  # imports Playwright and Pillow, which only a build needs
 
-    bite = _bite(args.bite)
+    bite = _bite(args.bite, "bite.html")
     try:
-        r = build(bite)
+        status = build(bite)
     except BiteError as e:
         sys.exit(f"bites: {e}")
-    print(f"built {bite.stem} · {len(r['beats'])} beats · {r['compiled']} blocks compiled, "
-          f"{r['cached']} cached · {r['seconds']:.1f}s")
-    print(f"bite://{bite.stem}")
-    for g in r["grids"]:
-        print(f"grid: {g}")
+    grid = bite / ".build/grid.png"
+    if os.environ.get("CLAUDECODE"):  # its Bash tool shows stdout as a picture when that is one data URI
+        from PIL import Image
+
+        jpeg = io.BytesIO()
+        Image.open(grid).save(jpeg, "JPEG", quality=80)
+        print("data:image/jpeg;base64," + base64.b64encode(jpeg.getvalue()).decode(), end="")
+    else:
+        print(f"{status}\ngrid: {grid}")
 
 
 def cmd_open(args) -> None:
-    target = args.bite if args.bite.startswith("bite://") else str(_bite(args.bite))
+    slug, _, beat = args.bite.removeprefix("bite://").partition("#")
+    bite = _bite(slug, "index.html")
+    target = f"bite://{bite.stem}" + (f"#{beat}" if beat else "") if bite.parent == HOME.resolve() else str(bite)
     subprocess.run(["open", "-a", "Bites", target], check=True)
 
 
@@ -42,7 +51,7 @@ def cmd_ls(args) -> None:
         m = json.loads(meta.read_text())
         slug = meta.parent.parent.stem
         hay = " ".join([slug, m["title"], *m["tags"]]).lower()
-        if all(w in hay for w in (args.query or "").lower().split()):
+        if all(w.lower() in hay for w in args.words):
             rows.append((m["built"], slug, m["title"], len(m["beats"])))
     for built, slug, title, n in sorted(rows, reverse=True):
         age = time.time() - built
@@ -53,14 +62,14 @@ def cmd_ls(args) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(prog="bites", description="Build and open bites in ~/bites.")
     sub = p.add_subparsers(required=True)
-    b = sub.add_parser("build", help="build, check and screenshot a bite; prints the grid image paths")
+    b = sub.add_parser("build", help="build and check a bite, and show a grid of its beats")
     b.add_argument("bite", help="slug in ~/bites, or a path to a .bite folder")
     b.set_defaults(fn=cmd_build)
     o = sub.add_parser("open", help="show a bite in Bites.app (one tab per bite)")
     o.add_argument("bite", help="slug, path, or bite://slug#concept/beat")
     o.set_defaults(fn=cmd_open)
     ls = sub.add_parser("ls", help="list bites, newest first")
-    ls.add_argument("query", nargs="?", help="words that must appear in slug, title or tags")
+    ls.add_argument("words", nargs="*", help="words that must all appear in slug, title or tags")
     ls.set_defaults(fn=cmd_ls)
     args = p.parse_args()
     args.fn(args)

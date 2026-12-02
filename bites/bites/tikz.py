@@ -1,9 +1,8 @@
 """TikZ block -> one SVG per beat.
 
-The block is copied into two files that keep its line numbers: pre.tex (the lines before
-\\begin{tikzpicture}, used as extra preamble) and pic.tex (the picture). A LaTeX error at l.N of
-either file is therefore line N of the block. Each `%% beat: Name` line becomes a scope whose
-content is invisible on pages before that beat, so every page keeps the full bounding box.
+Beat k is the picture with every later part cut out. The full picture is typeset first and saves its
+bounding box, and each cut picture restores that box, so all beats share one frame. Cut lines are
+blanked and never removed, so a LaTeX error at l.N of any file is line N of the block.
 """
 import re
 import subprocess
@@ -12,7 +11,8 @@ from pathlib import Path
 
 from . import BiteError, tex_bin
 
-MARKER = re.compile(r"^[ \t]*%%[ \t]*beat:[ \t]*(.+?)[ \t]*$", re.M)
+MARKER = re.compile(r"[ \t]*%%[ \t]*beat:[ \t]*(.+?)[ \t]*")
+BEGIN, END = r"\begin{tikzpicture}", r"\end{tikzpicture}"
 
 MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 \documentclass[tikz]{standalone}
@@ -20,7 +20,10 @@ MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.18}
 \usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,decorations.pathreplacing,shapes,3d}
-\tikzset{bite beat/.code={\ifnum#1>\bitek\relax\tikzset{opacity=0}\fi}}
+\makeatletter
+\def\bitesave{\xdef\bitebox{\global\pgf@picminx=\the\pgf@picminx\global\pgf@picminy=\the\pgf@picminy
+  \global\pgf@picmaxx=\the\pgf@picmaxx\global\pgf@picmaxy=\the\pgf@picmaxy}}
+\makeatother
 \input{pre.tex}
 \begin{document}
 %PAGES%
@@ -30,41 +33,41 @@ MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 
 def compile_tikz(block: str, first_line: int) -> list[tuple[str | None, str]]:
     lines = block.split("\n")
-    begin = next((i for i, l in enumerate(lines) if r"\begin{tikzpicture}" in l), None)
-    if begin is None:
-        raise BiteError(f"bite.html:{first_line}: a text/tikz block needs \\begin{{tikzpicture}}")
-    if sum(r"\begin{tikzpicture}" in l for l in lines) > 1:
+    at = [[i for i, l in enumerate(lines) if tag in l] for tag in (BEGIN, END)]
+    if [len(a) for a in at] != [1, 1]:
         raise BiteError(f"bite.html:{first_line}: a text/tikz block holds exactly one tikzpicture")
-    names = MARKER.findall(block)
-    pic = list(lines)
-    beat = 0
-    for i, line in enumerate(pic):
-        if MARKER.match(line):
-            beat += 1
-            pic[i] = ("\\end{scope}" if beat > 1 else "") + f"\\begin{{scope}}[bite beat={beat}]"
-        elif names and r"\end{tikzpicture}" in line:
-            pic[i] = line.replace(r"\end{tikzpicture}", r"\end{scope}\end{tikzpicture}")
-    pre = lines[:begin] + [""] * (len(lines) - begin)
-    pic = [""] * begin + pic[begin:]
-    pages = max(1, len(names))
+    (begin,), (end,) = at
+    marks = [i for i, l in enumerate(lines) if MARKER.fullmatch(l)]
+    if marks and not begin < marks[0] <= marks[-1] < end:
+        raise BiteError(f"bite.html:{first_line + marks[0]}: a beat marker must be inside the tikzpicture")
+    names = [MARKER.fullmatch(lines[i]).group(1) for i in marks]
+
+    def picture(cut_from: int, box: str) -> str:
+        head, tail = lines[end].split(END, 1)
+        kept = lines[begin:cut_from] + [""] * (end - cut_from)
+        return "\n".join([""] * begin + kept + [(head if cut_from == end else "") + box + END + tail])
+
+    files = {"full": picture(end, r"\bitesave")}
+    files |= {f"beat{k}": picture(marks[k], r"\bitebox") for k in range(1, len(marks))}
 
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
-        (d / "pre.tex").write_text("\n".join(pre))
-        (d / "pic.tex").write_text("\n".join(pic))
-        (d / "main.tex").write_text(MAIN.replace(
-            "%PAGES%", "\n".join(f"\\def\\bitek{{{k}}}\\input{{pic.tex}}" for k in range(1, pages + 1))))
+        (d / "pre.tex").write_text("\n".join(lines[:begin]))
+        for name, text in files.items():
+            (d / f"{name}.tex").write_text(text)
+        (d / "main.tex").write_text(MAIN.replace("%PAGES%", "\n".join(f"\\input{{{n}.tex}}" for n in files)))
         bin_ = tex_bin()
         run = subprocess.run([bin_ / "latex", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
-                             cwd=d, capture_output=True, text=True)
+                             cwd=d, capture_output=True, text=True, errors="replace")
         if run.returncode:
             raise BiteError(_latex_error(run.stdout, first_line))
-        run = subprocess.run([bin_ / "dvisvgm", "--no-fonts", "--page=1-",
-                              "--output=frame-%p.svg", "main.dvi"], cwd=d, capture_output=True, text=True)
+        run = subprocess.run([bin_ / "dvisvgm", "--no-fonts", "--page=1-", "--output=frame-%p.svg", "main.dvi"],
+                             cwd=d, capture_output=True, text=True)
         svgs = sorted(d.glob("frame-*.svg"), key=lambda p: int(p.stem.split("-")[1]))
-        if run.returncode or len(svgs) != pages:
+        if run.returncode or len(svgs) != len(files):
             raise BiteError(f"bite.html:{first_line}: dvisvgm failed\n{run.stderr.strip()}")
-        return [(names[k] if names else None, p.read_text()) for k, p in enumerate(svgs)]
+        full, *cut = [p.read_text() for p in svgs]
+        return list(zip(names or [None], [*cut, full]))
 
 
 def _latex_error(log: str, first_line: int) -> str:

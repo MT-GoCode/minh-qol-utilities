@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import traceback
+import warnings
 
 import matplotlib
 
@@ -13,8 +14,7 @@ import numpy as np  # noqa: E402
 
 plt.rcParams.update({
     "svg.hashsalt": "bites",
-    "font.family": "serif",
-    "font.serif": ["cmr10"],
+    "font.family": ["cmr10", "DejaVu Serif"],  # cmr10 covers ASCII only
     "mathtext.fontset": "cm",
     "axes.formatter.use_mathtext": True,
     "font.size": 13,
@@ -27,6 +27,7 @@ plt.rcParams.update({
     "text.color": "#1f1e1d",
 })
 
+warnings.filterwarnings("error", message="Glyph")  # a missing glyph draws as an empty box
 frames: list[list] = []
 
 
@@ -45,9 +46,11 @@ def beat(name: str):
 fig, ax = plt.subplots(figsize=(8, 4.5))
 code = sys.stdin.read()
 try:
-    exec(compile(code, "<mpl>", "exec"), {"np": np, "plt": plt, "fig": fig, "ax": ax, "beat": beat})
+    with contextlib.redirect_stdout(sys.stderr):  # stdout carries only the result
+        exec(compile(code, "<mpl>", "exec"), {"np": np, "plt": plt, "fig": fig, "ax": ax, "beat": beat})
+    frames = frames or [[None, _svg()]]
 except Exception as e:
-    line = next((f.lineno for f in reversed(traceback.extract_tb(e.__traceback__)) if f.filename == "<mpl>"), 1)
+    line = e.lineno if isinstance(e, SyntaxError) else next((f.lineno for f in reversed(traceback.extract_tb(e.__traceback__)) if f.filename == "<mpl>"), 1)
     print(json.dumps({"error": f"{type(e).__name__}: {e}", "line": line}))
     sys.exit(1)
-print(json.dumps({"frames": frames or [[None, _svg()]]}))
+print(json.dumps({"frames": frames}))

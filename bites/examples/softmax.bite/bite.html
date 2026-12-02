@@ -19,7 +19,7 @@ def softmax(s):
   <figcaption data-beat="Exponentiate">Softmax replaces each score with $e^{s_i}$. Every bar is now positive, and the largest score grows the most.</figcaption>
   <figcaption data-beat="Normalize">Each bar is divided by the sum $\sum_j e^{s_j} = 11.58$. The four bars now add to exactly 1.</figcaption>
   <script>
-  bite.scene(({ stage, beat }) => {
+  bite.scene(({ section, stage, beat }) => {
     const svg = d3.select(stage);
     const x = d3.scaleBand().domain(d3.range(4)).range([60, 600]).padding(0.35);
     const y = d3.scaleLinear().domain([-1.2, 7.5]).range([340, 20]);
@@ -30,7 +30,7 @@ def softmax(s):
       .attr('x', (_, i) => x(i)).attr('width', x.bandwidth()).attr('fill', '#7d8fb3')
       .each(function (s) { d3.select(this).attr('y', bar(s).y).attr('height', bar(s).height); });
     const labels = scores.map((s, i) => bite.tex(stage, `s_${i + 1}`, x(i) + x.bandwidth() / 2, 375, { size: 18 }));
-    const code = document.querySelector('pre.code');
+    const code = section.querySelector('pre.code');
 
     beat('Scores', t => t.from(bars.nodes(), { attr: { height: 0, y: y(0) }, stagger: 0.08, duration: 0.5 })
       .from(labels, { opacity: 0, stagger: 0.08 }, '<'));

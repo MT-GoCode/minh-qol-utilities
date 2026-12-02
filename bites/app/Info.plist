@@ -12,7 +12,6 @@
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSQuitAlwaysKeepsWindows</key><false/>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
