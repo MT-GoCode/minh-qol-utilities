@@ -1,0 +1,31 @@
+#!/bin/bash
+# Installs everything bites needs for the current user. No sudo. Safe to run again.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DATA="$HOME/.local/share/bites"
+mkdir -p "$DATA" "$HOME/bites" "$HOME/.local/bin"
+
+# TeX: a TinyTeX owned by bites. tlmgr must be current before it installs anything.
+if ! ls "$DATA"/tinytex/TinyTeX/bin/*/tlmgr >/dev/null 2>&1; then
+  mkdir -p "$DATA/tinytex"
+  curl -fsSL https://yihui.org/tinytex/install-bin-unix.sh | TINYTEX_DIR="$DATA/tinytex" sh -s - "" --no-path
+fi
+TLMGR="$(ls "$DATA"/tinytex/TinyTeX/bin/*/tlmgr)"
+"$TLMGR" update --self
+"$TLMGR" install standalone pgf pgfplots dvisvgm xcolor amsmath amsfonts tools preview xkeyval latex-bin
+
+# The bites command runs this checkout in its locked environment.
+uv sync --frozen --project "$HERE"
+printf '#!/bin/sh\nexec uv run --frozen -q --project "%s" bites "$@"\n' "$HERE" > "$HOME/.local/bin/bites"
+chmod +x "$HOME/.local/bin/bites"
+# Headless WebKit for `bites build` checks, owned by bites.
+PLAYWRIGHT_BROWSERS_PATH="$DATA/playwright" uv run --frozen --project "$HERE" playwright install webkit
+
+# Bites.app in ~/Applications (no admin needed), registered for .bite and bite://.
+"$HERE/app/build.sh"
+rm -rf "$HOME/Applications/Bites.app"
+mkdir -p "$HOME/Applications"
+cp -R "$HERE/app/build/Bites.app" "$HOME/Applications/Bites.app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Bites.app"
+
+echo "bites: setup OK"

@@ -1,0 +1,216 @@
+// The bite runtime: concepts, beats, navigation and the small helpers a bite calls.
+(() => {
+  const scenes = new Map();
+  const slug = s => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const fail = msg => { throw new Error(`bite: ${msg}`); };
+  const el = (tag, cls, html) => Object.assign(document.createElement(tag), cls ? { className: cls } : {}, html ? { innerHTML: html } : {});
+  const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+  const bite = window.bite = { ready: false, error: null, beats: [] };
+
+  window.addEventListener('error', e => {
+    bite.error = String(e.message);
+    document.body.prepend(el('div', 'bite-error', bite.error));
+  });
+
+  bite.scene = fn => {
+    const section = document.currentScript && document.currentScript.closest('section');
+    if (!section) fail('bite.scene must run from a <script> inside a <section>');
+    if (scenes.has(section)) fail(`concept "${section.dataset.concept}" has two bite.scene calls`);
+    scenes.set(section, fn);
+  };
+
+  const renderTex = (src, display) => {
+    const span = el('span', 'bite-tex');
+    katex.render(src, span, { displayMode: display, throwOnError: true });
+    return span;
+  };
+  bite.texEl = (src, { display = false } = {}) => renderTex(src, display);
+
+  // Math for an <svg> lives in an HTML layer that follows the svg's screen transform, so (x, y)
+  // and font size are SVG user units. A <foreignObject> cannot do this: WebKit paints its content
+  // without the viewBox scale.
+  const layers = new WeakMap();
+  function svgLayer(svg) {
+    if (layers.has(svg)) return layers.get(svg);
+    const host = svg.closest('section');
+    const layer = el('div', 'bite-svg-layer');
+    host.append(layer);
+    const place = () => {
+      const m = svg.getScreenCTM(), h = host.getBoundingClientRect();
+      layer.style.transform = `translate(${m.e - h.left}px, ${m.f - h.top}px) scale(${m.a})`;
+    };
+    new ResizeObserver(place).observe(svg);
+    place();
+    layers.set(svg, layer);
+    return layer;
+  }
+
+  // A label centered on (x, y): SVG user units for an <svg> parent, CSS pixels for any other element.
+  bite.tex = (parent, src, x, y, { size = 20, display = false } = {}) => {
+    const layer = parent instanceof SVGElement ? svgLayer(parent.ownerSVGElement || parent) : parent;
+    if (getComputedStyle(layer).position === 'static') layer.style.position = 'relative';
+    const tag = el('div', 'bite-tex-abs');
+    Object.assign(tag.style, { left: `${x}px`, top: `${y}px`, fontSize: `${size}px` });
+    tag.append(renderTex(src, display));
+    layer.append(tag);
+    return tag;
+  };
+
+  // '3-5' or '4' selects code lines; any other string selects the marked region with that name.
+  bite.hl = (code, sel) => {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(sel);
+    const found = m
+      ? [...code.querySelectorAll('.line')].slice(+m[1] - 1, +(m[2] || m[1]))
+      : [...code.querySelectorAll(`.mark[data-mark="${sel}"]`)];
+    if (!found.length) fail(`bite.hl found nothing for "${sel}"`);
+    return found;
+  };
+
+  bite.toast = msg => {
+    const t = el('div', 'bite-toast', msg);
+    document.body.append(t);
+    gsap.fromTo(t, { autoAlpha: 0, y: 8 }, { autoAlpha: 1, y: 0, duration: 0.15, onComplete: () => gsap.to(t, { autoAlpha: 0, delay: 1.2, onComplete: () => t.remove() }) });
+  };
+
+  const concepts = [];
+
+  function layout(section) {
+    const name = section.dataset.concept || fail('every <section> needs data-concept="Name"');
+    const captions = [...section.querySelectorAll(':scope > figcaption')];
+    if (!captions.length) fail(`concept "${name}" has no <figcaption data-beat="...">`);
+    captions.forEach(c => c.dataset.beat || fail(`a caption in "${name}" has no data-beat`));
+    const area = el('div', 'bite-stage-area');
+    const capBox = el('div', 'bite-captions');
+    [...section.children].forEach(c => {
+      if (c.tagName === 'FIGCAPTION') capBox.append(c);
+      else if (c.tagName !== 'SCRIPT') area.append(c);
+    });
+    section.append(area, capBox);
+    const frames = section.querySelector('.bite-frames');
+    if (frames && scenes.has(section)) fail(`concept "${name}" has both beat frames and a bite.scene`);
+    return { name, section, captions, beatNames: captions.map(c => c.dataset.beat), frames, tl: null };
+  }
+
+  function buildTimeline(c) {
+    const tl = gsap.timeline({ paused: true });
+    let names = [];
+    if (scenes.has(c.section)) {
+      scenes.get(c.section)({
+        section: c.section, stage: c.section.querySelector('.stage'), tl,
+        beat: (name, add) => { names.push(name); tl.addLabel(name); if (add) add(tl); },
+      });
+    } else if (c.frames) {
+      const frames = [...c.frames.children];
+      names = frames.map(f => f.dataset.beat);
+      gsap.set(frames, { autoAlpha: 0 });
+      frames.forEach((f, k) => {
+        tl.addLabel(names[k]);
+        tl.fromTo(f, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5 });
+        if (k) tl.set(frames[k - 1], { autoAlpha: 0 });
+      });
+    } else {
+      names = c.beatNames;
+      names.forEach(n => tl.addLabel(n));
+    }
+    if (!sameList(names, c.beatNames)) {
+      fail(`concept "${c.name}": animation beats [${names.join(', ')}] do not match captions [${c.beatNames.join(', ')}]`);
+    }
+    c.tl = tl;
+  }
+
+  let cur = -1, playing = null, bar, jump;
+
+  function go(i, { instant = false } = {}) {
+    i = Math.max(0, Math.min(bite.beats.length - 1, i));
+    const b = bite.beats[i], c = b.concept;
+    concepts.forEach(x => x.section.classList.toggle('on', x === c));
+    c.captions.forEach(x => x.classList.toggle('on', x === b.caption));
+    if (!c.tl) buildTimeline(c);
+    const next = bite.beats[i + 1];
+    const start = c.tl.labels[b.name];
+    const end = next && next.concept === c ? c.tl.labels[next.name] : c.tl.duration();
+    if (playing) playing.kill();
+    c.tl.pause().seek(start);
+    if (instant) c.tl.seek(end);
+    else playing = c.tl.tweenFromTo(start, end);
+    cur = i;
+    bar.title.innerHTML = `${c.name} · ${b.name} <span>${i + 1}/${bite.beats.length}</span>`;
+    history.replaceState(null, '', `#${b.id}`);
+    if (window.webkit && window.webkit.messageHandlers.bite) window.webkit.messageHandlers.bite.postMessage(b.id);
+  }
+  bite.go = go;
+
+  function makeBar() {
+    const nav = el('nav', 'bite-bar');
+    const btn = (cls, html, on) => { const b = el('button', cls, html); b.addEventListener('click', on); nav.append(b); return b; };
+    btn('bite-prev', '‹', () => go(cur - 1));
+    const title = btn('bite-title', '', () => toggleJump());
+    btn('bite-next', '›', () => go(cur + 1));
+    btn('bite-replay', '↻', () => go(cur));
+    document.body.append(nav);
+    jump = el('div', 'bite-jump');
+    concepts.forEach(c => {
+      jump.append(el('div', 'bite-jump-concept', c.name));
+      bite.beats.filter(b => b.concept === c).forEach(b => {
+        const item = el('button', 'bite-jump-beat', b.name);
+        item.addEventListener('click', () => { toggleJump(false); go(b.index); });
+        jump.append(item);
+      });
+    });
+    document.body.append(jump);
+    return { title };
+  }
+  const toggleJump = (show = !jump.classList.contains('on')) => jump.classList.toggle('on', show);
+
+  function onKey(e) {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
+    const act = {
+      ArrowRight: () => go(cur + 1), ArrowDown: () => go(cur + 1), ' ': () => go(cur + 1), PageDown: () => go(cur + 1),
+      ArrowLeft: () => go(cur - 1), ArrowUp: () => go(cur - 1), PageUp: () => go(cur - 1),
+      r: () => go(cur), g: () => toggleJump(), Escape: () => toggleJump(false),
+      Home: () => go(0), End: () => go(bite.beats.length - 1),
+    }[e.key];
+    if (act) { e.preventDefault(); act(); }
+  }
+
+  async function init() {
+    renderMathInElement(document.body, {
+      delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
+      throwOnError: true,
+      errorCallback: (msg, err) => { throw err; },
+    });
+    // auto-render leaves unbalanced math as plain text, so any '$' left in prose is a defect.
+    const prose = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: n => n.parentElement.closest('pre, code, script, style, .katex') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    for (let n; (n = prose.nextNode());) {
+      if (n.data.includes('$')) fail(`unrendered math near "${n.data.trim().slice(0, 60)}"`);
+    }
+    const sections = [...document.querySelectorAll('body > section')];
+    if (!sections.length) fail('a bite needs at least one <section data-concept="...">');
+    sections.forEach(s => concepts.push(layout(s)));
+    concepts.forEach(c => c.captions.forEach((caption, k) => {
+      bite.beats.push({ concept: c, name: c.beatNames[k], caption, index: bite.beats.length, id: `${slug(c.name)}/${slug(c.beatNames[k])}` });
+    }));
+    const ids = bite.beats.map(b => b.id);
+    const dup = ids.find((id, k) => ids.indexOf(id) !== k);
+    if (dup) fail(`two beats share the link name "${dup}"`);
+    bar = makeBar();
+    document.addEventListener('keydown', onKey);
+    document.querySelectorAll('.bite-captions').forEach(box => box.addEventListener('click', () => {
+      if (getSelection().isCollapsed) go(cur + 1);
+    }));
+    const fromHash = () => Math.max(0, ids.indexOf(decodeURIComponent(location.hash.slice(1))));
+    window.addEventListener('hashchange', () => go(fromHash()));
+    await document.fonts.ready;
+    go(fromHash());
+    bite.ready = true;
+  }
+
+  document.addEventListener('DOMContentLoaded', () => init().catch(e => {
+    bite.error = String(e.message);
+    document.body.prepend(el('div', 'bite-error', bite.error));
+    throw e;
+  }));
+})();

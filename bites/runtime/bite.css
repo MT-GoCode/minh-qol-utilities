@@ -1,0 +1,77 @@
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column;
+  background: #faf9f5; color: #1f1e1d;
+  font: 21px/1.55 'Source Serif 4', Georgia, serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+body > section { position: relative; display: none; flex: 1; min-height: 0; flex-direction: column; padding: 4vh 6vw 0; }
+body > section.on { display: flex; }
+
+.bite-stage-area {
+  flex: 1; min-height: 0; display: flex; gap: 4vw;
+  align-items: center; justify-content: center;
+}
+.bite-stage-area > * { max-height: 100%; max-width: 100%; min-width: 0; }
+.stage { flex: 1 1 0; align-self: stretch; position: relative; }
+svg.stage, .stage > svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.stage > canvas { display: block; }
+
+.bite-frames, .bite-figure { display: grid; grid-template: 100% / 100%; }
+.bite-frames > *, .bite-figure > * { grid-area: 1 / 1; min-height: 0; }
+.bite-frames svg, .bite-figure svg { width: 100%; height: 100%; display: block; }
+
+.bite-captions { min-height: 6.5em; padding: 2.5vh 0 1.5vh; display: flex; justify-content: center; cursor: default; }
+figcaption { display: none; max-width: 34em; }
+figcaption.on { display: block; }
+
+pre.code {
+  flex: 0 1 auto; overflow: auto; margin: 0;
+  padding: 1em 1.2em; border-radius: 8px; background: #f2f0e8;
+  font: 15px/1.6 'JetBrains Mono', ui-monospace, monospace; color: #1f1e1d;
+}
+pre.code .line { display: block; padding: 0 .4em; margin: 0 -.4em; border-radius: 3px; }
+pre.code .mark { background: rgba(217, 119, 87, .2); border-radius: 3px; }
+
+.katex { font-size: 1.05em; }
+.bite-svg-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; pointer-events: none; }
+.bite-tex-abs { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; line-height: 1; pointer-events: auto; }
+.bite-tex-abs .katex { font-size: 1em; }
+
+.bite-bar {
+  flex: 0 0 44px; display: flex; align-items: center; justify-content: center; gap: 6px;
+  border-top: 1px solid #e8e5da; font: 14px 'Inter', system-ui, sans-serif; color: #6b6963;
+}
+.bite-bar button {
+  font: inherit; color: inherit; background: none; border: 0; border-radius: 6px;
+  padding: 4px 12px; cursor: pointer;
+}
+.bite-bar button:hover { background: #efece3; color: #1f1e1d; }
+.bite-prev, .bite-next, .bite-replay { font-size: 18px !important; line-height: 1; }
+.bite-title { min-width: 18em; }
+.bite-title span { margin-left: .6em; opacity: .55; }
+
+.bite-jump {
+  display: none; position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
+  max-height: 60vh; overflow: auto; min-width: 22em; padding: 8px;
+  background: #fffefb; border: 1px solid #e8e5da; border-radius: 10px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .08); font: 14px 'Inter', system-ui, sans-serif;
+}
+.bite-jump.on { display: block; }
+.bite-jump-concept { padding: 8px 10px 2px; font-weight: 600; color: #1f1e1d; }
+.bite-jump-beat {
+  display: block; width: 100%; text-align: left; font: inherit; color: #4a4843;
+  background: none; border: 0; border-radius: 6px; padding: 4px 10px 4px 22px; cursor: pointer;
+}
+.bite-jump-beat:hover { background: #efece3; }
+
+.bite-toast {
+  position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
+  padding: 6px 14px; border-radius: 8px; background: #1f1e1d; color: #faf9f5;
+  font: 13px 'Inter', system-ui, sans-serif;
+}
+.bite-error {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 10; padding: 10px 16px;
+  background: #b3261e; color: #fff; font: 14px 'JetBrains Mono', monospace; white-space: pre-wrap;
+}

@@ -1,0 +1,29 @@
+<title>A transformer block adds to the residual stream</title>
+<meta name="tags" content="transformer, residual, tikz">
+
+<section data-concept="Residual stream">
+  <script type="text/tikz">
+  \tikzset{blk/.style={draw, rounded corners=2pt, minimum width=22mm, minimum height=8mm, font=\small}}
+  \begin{tikzpicture}[>=Stealth, node distance=7mm and 12mm]
+    \node (x) {$x_\ell \in \mathbb{R}^{d}$};
+    \draw[->, thick] (x) -- ++(0, 7.4) node[above] {$x_{\ell+1}$};
+  %% beat: Attention reads
+    \node[blk, fill=blue!8, right=of x, yshift=14mm] (ln1) {LayerNorm};
+    \node[blk, fill=blue!8, above=of ln1] (attn) {Attention};
+    \draw[->] (x.north) ++(0, 0.6) -| (ln1.south);
+    \draw[->] (ln1) -- (attn);
+  %% beat: Attention adds
+    \node[circle, draw, inner sep=1pt] (p1) at (x.north |- attn) {$+$};
+    \draw[->] (attn.west) -- (p1.east);
+  %% beat: MLP
+    \node[blk, fill=orange!10, above=14mm of attn] (ln2) {LayerNorm};
+    \node[blk, fill=orange!10, above=of ln2] (mlp) {MLP};
+    \node[circle, draw, inner sep=1pt] (p2) at (x.north |- mlp) {$+$};
+    \draw[->] (p1.north) ++(0, 0.5) -| (ln2.south);
+    \draw[->] (ln2) -- (mlp); \draw[->] (mlp.west) -- (p2.east);
+  \end{tikzpicture}
+  </script>
+  <figcaption data-beat="Attention reads">The stream carries a vector $x_\ell$ of width $d$. Attention reads a normalized copy of it.</figcaption>
+  <figcaption data-beat="Attention adds">Attention writes its output back by addition: $x' = x_\ell + \mathrm{Attn}(\mathrm{LN}(x_\ell))$.</figcaption>
+  <figcaption data-beat="MLP">The MLP does the same on $x'$. The block output is $x_{\ell+1} = x' + \mathrm{MLP}(\mathrm{LN}(x'))$.</figcaption>
+</section>

@@ -1,0 +1,44 @@
+<title>Softmax turns scores into probabilities</title>
+<meta name="tags" content="ml, softmax, attention">
+
+<script>
+  const scores = [2.0, 1.0, 0.1, -1.0];
+  const exps = scores.map(Math.exp);
+  const total = exps.reduce((a, b) => a + b);
+  const probs = exps.map(e => e / total);
+</script>
+
+<section data-concept="Softmax">
+  <svg class="stage" viewBox="0 0 640 400"></svg>
+  <pre data-lang="python">
+def softmax(s):
+    e = ⟦exp:np.exp(s)⟧
+    return e / ⟦sum:e.sum()⟧
+</pre>
+  <figcaption data-beat="Scores">A model gives four tokens the raw scores $s = (2.0,\ 1.0,\ 0.1,\ -1.0)$. A score can be negative.</figcaption>
+  <figcaption data-beat="Exponentiate">Softmax replaces each score with $e^{s_i}$. Every bar is now positive, and the largest score grows the most.</figcaption>
+  <figcaption data-beat="Normalize">Each bar is divided by the sum $\sum_j e^{s_j} = 11.58$. The four bars now add to exactly 1.</figcaption>
+  <script>
+  bite.scene(({ stage, beat }) => {
+    const svg = d3.select(stage);
+    const x = d3.scaleBand().domain(d3.range(4)).range([60, 600]).padding(0.35);
+    const y = d3.scaleLinear().domain([-1.2, 7.5]).range([340, 20]);
+    const yp = d3.scaleLinear().domain([0, 0.7]).range([340, 20]);
+    const axis = svg.append('line').attr('x1', 40).attr('x2', 620).attr('y1', y(0)).attr('y2', y(0)).attr('stroke', '#8a877d');
+    const bar = (v, s = y) => ({ y: s(Math.max(0, v)), height: Math.abs(s(v) - s(0)) });
+    const bars = svg.selectAll('rect').data(scores).join('rect')
+      .attr('x', (_, i) => x(i)).attr('width', x.bandwidth()).attr('fill', '#7d8fb3')
+      .each(function (s) { d3.select(this).attr('y', bar(s).y).attr('height', bar(s).height); });
+    const labels = scores.map((s, i) => bite.tex(stage, `s_${i + 1}`, x(i) + x.bandwidth() / 2, 375, { size: 18 }));
+    const code = document.querySelector('pre.code');
+
+    beat('Scores', t => t.from(bars.nodes(), { attr: { height: 0, y: y(0) }, stagger: 0.08, duration: 0.5 })
+      .from(labels, { opacity: 0, stagger: 0.08 }, '<'));
+    beat('Exponentiate', t => t.to(bars.nodes(), { attr: { y: (i) => bar(exps[i]).y, height: (i) => bar(exps[i]).height }, fill: '#d97757', duration: 0.8 })
+      .from(bite.hl(code, 'exp'), { backgroundColor: 'rgba(217,119,87,0)', duration: 0.3 }, '<'));
+    beat('Normalize', t => t.to(bars.nodes(), { attr: { y: (i) => bar(probs[i], yp).y, height: (i) => bar(probs[i], yp).height }, fill: '#5b8a72', duration: 0.8 })
+      .to(axis.node(), { attr: { y1: yp(0), y2: yp(0) }, duration: 0.8 }, '<')
+      .from(bite.hl(code, 'sum'), { backgroundColor: 'rgba(217,119,87,0)', duration: 0.3 }, '<'));
+  });
+  </script>
+</section>
