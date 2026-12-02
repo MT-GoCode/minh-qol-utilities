@@ -102,8 +102,16 @@
     };
     if (scenes.has(c.section)) {
       scenes.get(c.section)({
-        section: c.section, stage: c.section.querySelector('.stage'),
-        beat: (name, add) => { mark(name); if (add) add(tl); },
+        section: c.section, stage: c.section.querySelector('.stage:not(.bite-figure)'),
+        // Each beat gets its own timeline, so GSAP positions ('<', 0) are relative to the beat.
+        beat: (name, add) => {
+          mark(name);
+          if (!add) return;
+          const t = gsap.timeline();
+          add(t);
+          if (t.getChildren(false).some(c => c.startTime() < 0)) fail(`beat "${name}" has a tween that starts before the beat`);
+          tl.add(t);
+        },
       });
     } else if (c.frames) {
       const frames = [...c.frames.children];
@@ -233,9 +241,14 @@
     bite.ready = true;
   }
 
-  document.addEventListener('DOMContentLoaded', () => init().catch(e => {
-    bite.error = String(e.message);
-    document.body.prepend(el('div', 'bite-error', bite.error));
-    throw e;
-  }));
+  // p5 measures the pointer in screen pixels, and the page is scaled.
+  const pointer = p5.prototype._updateNextMouseCoords;
+  p5.prototype._updateNextMouseCoords = function (e) {
+    pointer.call(this, e);
+    const k = document.body.getBoundingClientRect().width / document.body.offsetWidth;
+    this._setProperty('mouseX', this.mouseX / k);
+    this._setProperty('mouseY', this.mouseY / k);
+  };
+
+  document.addEventListener('DOMContentLoaded', () => init().catch(reportError));
 })();

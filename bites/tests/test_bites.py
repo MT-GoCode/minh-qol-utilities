@@ -119,7 +119,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 \begin{tikzpicture}[scale=1.3]
   \node[draw] (a) {A};
 %% beat: One
-  \draw (0,0) -- (1,1);
+  \draw[green] (0,0) -- (1,1);
 %% beat: Two
   \begin{scope}[on background layer]\fill[red, fill opacity=0.5] (-3,-3) rectangle (4,4);\end{scope}
 \end{tikzpicture}</script><figcaption data-beat="One">a</figcaption><figcaption data-beat="Two">b</figcaption></section>""")
@@ -128,6 +128,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
     boxes = [re.search(r"viewBox='([^']+)'", f).group(1) for f in frames]
     assert boxes[0] == boxes[1]
     assert "#f00" not in frames[0] and "#f00" in frames[1]
+    assert "#0f0" in frames[0] and "#0f0" in frames[1]
 
 
 def test_two_tikz_blocks_do_not_share_ids(home):
@@ -137,7 +138,7 @@ def test_two_tikz_blocks_do_not_share_ids(home):
     ids = [set(re.findall(r"""\bid=["']([^"']+)""", s)) for s in svgs]
     assert len(ids) == 2 and all(ids) and not ids[0] & ids[1]
     for s, own in zip(svgs, ids):
-        assert set(re.findall(r"""href=["']#([^"']+)""", s)) <= own
+        assert set(re.findall(r"""(?:href=["']#|url\(#)([^"')]+)""", s)) <= own
 
 
 # ---------------------------------------------------------------- each defect fails the build exactly
@@ -238,6 +239,28 @@ def test_copy_gives_latex_source(softmax_page):
     assert copied == r"$s = (2.0,\ 1.0,\ 0.1,\ -1.0)$"
 
 
+def test_clicks_and_jump_list_reach_the_right_beat(softmax_page):
+    page = softmax_page
+    page.evaluate("bite.go(0)")
+    page.click("figcaption.on", position={"x": 5, "y": 5})
+    assert page.evaluate("location.hash") == "#softmax/exponentiate"
+    page.click(".bite-title")
+    page.click(".bite-jump-beat >> nth=2")
+    assert page.evaluate("location.hash") == "#softmax/normalize"
+    page.evaluate("location.hash = '#softmax/nope'")
+    page.wait_for_selector(".bite-toast")
+
+
+def test_svg_labels_sit_on_their_points(softmax_page):
+    off = softmax_page.evaluate("""[...document.querySelectorAll('.bite-tex-abs')].map((t, i) => {
+        const svg = document.querySelector('svg.stage'), bar = svg.querySelectorAll('rect')[i];
+        const p = new DOMPoint(+bar.getAttribute('x') + bar.getAttribute('width') / 2, 375).matrixTransform(svg.getScreenCTM());
+        const r = t.getBoundingClientRect();
+        return Math.hypot(r.x + r.width / 2 - p.x, r.y + r.height / 2 - p.y);
+    })""")
+    assert len(off) == 4 and max(off) < 1
+
+
 def test_code_marks_and_lines_are_addressable(softmax_page):
     page = softmax_page
     assert page.evaluate("bite.hl(document.querySelector('pre.code'), 'exp').map(e => e.textContent).join('')") == "np.exp(s)"
@@ -307,7 +330,51 @@ def test_svg_labels_are_placed_with_the_real_fonts_on_first_load(home):
     assert layer == pytest.approx(true, abs=1e-4)
 
 
+@pytest.mark.parametrize("position", ["0", "'<'"])
+def test_gsap_positions_are_relative_to_the_beat(home, position):
+    built_page(home, one(RECT + f"beat('A', t => t.from(r, {{ opacity: 0 }})); beat('B', t => t.set(r, {{ attr: {{ fill: 'red' }} }}, {position}));"))
+    a, b = [s.getpixel((640, 300)) for s in shots(home)]
+    assert a == (0, 0, 255) and b == (255, 0, 0)
+
+
+def test_a_later_mpl_frame_replaces_the_earlier_one(home):
+    built_page(home, "<section data-concept='M'><script type='text/mpl'>\nax.axis('off')\nwith beat('A'): ax.plot([0, 1], color='#ff0000', lw=9)\n"
+                     "ax.clear(); ax.axis('off')\nwith beat('B'): ax.plot([1, 0], color='#0000ff', lw=9)\n</script>"
+                     "<figcaption data-beat='A'>a</figcaption><figcaption data-beat='B'>b</figcaption></section>")
+    a, b = [set(s.getdata()) for s in shots(home)]
+    assert (255, 0, 0) in a and (255, 0, 0) not in b and (0, 0, 255) in b
+
+
+def test_p5_pointer_is_in_canvas_pixels_at_any_window_size(home):
+    built_page(home, one("window.sketch = new p5(s => { s.setup = () => s.createCanvas(stage.clientWidth, stage.clientHeight); }, stage); beat('A'); beat('B');",
+                         stage='<div class="stage"></div>'))
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_page(viewport={"width": 640, "height": 400})
+        page.goto((home / "t.bite/index.html").as_uri())
+        page.wait_for_function("bite.ready")
+        page.wait_for_timeout(200)
+        x, y = page.evaluate("(() => { const r = document.querySelector('canvas').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()")
+        page.mouse.move(x, y)
+        page.wait_for_timeout(100)
+        got, want = page.evaluate("[sketch.mouseX, sketch.width / 2]")
+        browser.close()
+    assert got == pytest.approx(want, abs=2)
+
+
+CAP = "<figcaption data-beat='x'>a</figcaption>"
+TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\n%s</script>"
+
+
 @pytest.mark.parametrize("body, expect", [
+    (one("beat('A', t => t.to('.stage', { opacity: 0.9 })); beat('B', t => t.to('.stage', { opacity: 0.5 }, '-=0.5'));"), "starts before the beat"),
+    ("<section data-concept='A'>" + CAP + "\n<script>\nbite.scene(() => {\n  foo.bar();\n});\n</script></section>", "bite.html:4: Can't find variable: foo"),
+    ("<section data-concept='A'>" + CAP + CAP + "</section>", "share the link name"),
+    ("<section data-concept='A'><p>a</p></section>", "has no <figcaption"),
+    ("<section data-concept='A'>" + CAP + "<script>bite.scene(() => {}); bite.scene(() => {});</script></section>", "two bite.scene calls"),
+    ("<section data-concept='A'>" + TIKZ % ("%% beat: x", "") + CAP + "<script>bite.scene(() => {});</script></section>", "both beat frames and a bite.scene"),
+    ("<section data-concept='A'>" + TIKZ % ("% beat: x", "") + CAP + "</section>", "bite.html:3: a beat marker is"),
+    ("<section data-concept='A'>" + TIKZ % ("\\node{a};", "\\oops\n") + CAP + "</section>", "bite.html:5: text after"),
     ("<section data-concept='A'><figcaption data-beat='x'>a</figcaption><section data-concept='B'><figcaption data-beat='y'>b</figcaption></section></section>", "inside another element"),
     ("<section data-concept='A'><script type='text/mpl'>\nwith beat('x'): pass\n</script><script type='text/mpl'>\nwith beat('x'): ax.plot([1])\n</script><figcaption data-beat='x'>a</figcaption></section>", "two blocks with beats"),
     ("<img src='pic.png'><section data-concept='A'><figcaption data-beat='x'>a</figcaption></section>", "must be standalone"),
@@ -355,12 +422,13 @@ LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/Launc
 @pytest.fixture
 def app(tmp_path):
     source = EXAMPLES.parent / "app"
-    subprocess.run([source / "build.sh"], check=True, capture_output=True)
-    bundle = Path(shutil.copytree(source / "build/Bites.app", tmp_path / "BitesTest.app"))
+    subprocess.run([source / "build.sh", tmp_path], check=True, capture_output=True)
+    bundle = (tmp_path / "Bites.app").rename(tmp_path / "BitesTest.app")
     plist = bundle / "Contents/Info.plist"
     info = plistlib.loads(plist.read_bytes())
     info["CFBundleIdentifier"] = "com.minh.bites.test"
     del info["CFBundleURLTypes"]  # the real app stays the only handler of bite://
+    info["LSUIElement"] = True  # not in the Dock or the app switcher
     plist.write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True, capture_output=True)
     home = tmp_path / "home"

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import BiteError, tex_bin
 
+NEAR = re.compile(r"[ \t]*%+[ \t]*beat\b.*", re.I)
 MARKER = re.compile(r"[ \t]*%%[ \t]*beat:[ \t]*(.+?)[ \t]*")
 BEGIN, END = r"\begin{tikzpicture}", r"\end{tikzpicture}"
 
@@ -40,6 +41,11 @@ def compile_tikz(block: str, first_line: int) -> list[tuple[str | None, str]]:
     marks = [i for i, l in enumerate(lines) if MARKER.fullmatch(l)]
     if marks and not begin < marks[0] <= marks[-1] < end:
         raise BiteError(f"bite.html:{first_line + marks[0]}: a beat marker must be inside the tikzpicture")
+    for i, l in enumerate(lines):
+        if NEAR.fullmatch(l) and i not in marks:
+            raise BiteError(f"bite.html:{first_line + i}: a beat marker is `%% beat: Name`, got `{l.strip()}`")
+        if i > end and l.strip():
+            raise BiteError(f"bite.html:{first_line + i}: text after the tikzpicture: `{l.strip()}`")
     names = [MARKER.fullmatch(lines[i]).group(1) for i in marks]
 
     def picture(cut_from: int, box: str) -> str:

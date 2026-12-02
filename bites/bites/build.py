@@ -24,7 +24,7 @@ COMPILERS = {"tikz": Path(tikz.__file__), "mpl": Path(__file__).with_name("mpl_r
 
 
 def _mpl(block: str, first_line: int) -> list[tuple[str | None, str]]:
-    run = subprocess.run([sys.executable, "-m", "bites.mpl_runner"], input=textwrap.dedent(block),
+    run = subprocess.run([sys.executable, "-P", "-m", "bites.mpl_runner"], input=textwrap.dedent(block),
                          capture_output=True, text=True)
     out = json.loads(run.stdout) if run.stdout.strip() else {"error": run.stderr.strip(), "line": 1}
     if "error" in out:
@@ -49,6 +49,12 @@ def _frames_html(frames: list, key: str) -> str:
         return f'<div class="stage bite-figure">{svgs[0]}</div>'
     inner = "".join(f'<div data-beat="{html.escape(n)}">{s}</div>' for (n, _), s in zip(frames, svgs))
     return f'<div class="stage bite-frames">{inner}</div>'
+
+
+def _replace(path: Path, text: str) -> None:
+    part = path.with_suffix(".part")
+    part.write_text(text)
+    os.replace(part, path)
 
 
 def build(bite: Path) -> str:
@@ -78,7 +84,7 @@ def build(bite: Path) -> str:
         futures = {k: pool.submit(tikz.compile_tikz if kind == "tikz" else _mpl, body, line)
                    for k, (kind, body, line, key) in fresh.items()}
         for k, f in futures.items():
-            (cache / f"{jobs[k][3]}.json").write_text(json.dumps(f.result()))
+            _replace(cache / f"{jobs[k][3]}.json", json.dumps(f.result()))
     used = {f"{j[3]}.json" for j in jobs.values()}
     for stale in cache.glob("*.json"):
         if stale.name not in used:
@@ -134,9 +140,7 @@ def build(bite: Path) -> str:
         "beats": beats,
         "built": time.time(),
     }
-    part = out / "meta.json.part"
-    part.write_text(json.dumps(meta, indent=1))
-    os.replace(part, out / "meta.json")
+    _replace(out / "meta.json", json.dumps(meta, indent=1))
     status = (f"built bite://{bite.stem} | {len(changed)} of {len(beats)} beats shown | {len(fresh)} blocks compiled, "
               f"{len(jobs) - len(fresh)} cached | {time.time() - t0:.1f}s")
     grid([shots[b] for b in changed], status).save(out / "grid.png")

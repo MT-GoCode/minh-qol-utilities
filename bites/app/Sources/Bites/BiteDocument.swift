@@ -79,9 +79,6 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
     }
 
     @objc func reloadBite(_ sender: Any?) { reveal(beat: nil) }
-    @objc func zoomIn(_ sender: Any?) { webView.pageZoom *= 1.1 }
-    @objc func zoomOut(_ sender: Any?) { webView.pageZoom /= 1.1 }
-    @objc func actualSize(_ sender: Any?) { webView.pageZoom = 1 }
 
     @objc func copyBiteLink(_ sender: Any?) {
         NSPasteboard.general.clearContents()

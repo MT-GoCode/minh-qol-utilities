@@ -1,9 +1,10 @@
 #!/bin/bash
-# Builds app/build/Bites.app. Ad-hoc signed: the app needs no permissions, so no identity is required.
+# build.sh [out-dir]: builds <out-dir>/Bites.app, default app/build. Ad-hoc signed: the app needs no permissions, so no identity is required.
 set -euo pipefail
 cd "$(dirname "$0")"
+OUT="${1:-build}"
 swift build -c release
-APP=build/Bites.app
+APP="$OUT/Bites.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp .build/release/Bites "$APP/Contents/MacOS/Bites"

@@ -26,7 +26,7 @@ enum Bites {
             alert.messageText = "No built bite for \(url.absoluteString)"
             alert.informativeText = "Run `bites build <slug>` first."
             alert.runModal()
-            return
+            return done()
         }
         if let doc = NSDocumentController.shared.document(for: folder) as? BiteDocument {
             doc.reveal(beat: beat)
@@ -156,10 +156,6 @@ private func makeMenu() -> NSMenu {
         item("Copy Link to This Beat", "copyBiteLink:", "c", [.control, .shift]),
     ])
     _ = menu("View", [
-        item("Zoom In", "zoomIn:", "="),
-        item("Zoom Out", "zoomOut:", "-"),
-        item("Actual Size", "actualSize:", "0"),
-        .separator(),
         item("Enter Full Screen", "toggleFullScreen:", "f", [.command, .control]),
     ])
     NSApp.windowsMenu = menu("Window", [
@@ -172,5 +168,4 @@ private func makeMenu() -> NSMenu {
 
 let delegate = AppDelegate()
 NSApplication.shared.delegate = delegate
-NSApplication.shared.setActivationPolicy(.regular)
 NSApplication.shared.run()

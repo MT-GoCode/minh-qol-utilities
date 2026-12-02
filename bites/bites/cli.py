@@ -40,6 +40,8 @@ def cmd_build(args) -> None:
 def cmd_open(args) -> None:
     slug, _, beat = args.bite.removeprefix("bite://").partition("#")
     bite = _bite(slug, "index.html")
+    if beat and bite.parent != HOME.resolve():
+        sys.exit("bites: only a bite in ~/bites can be opened at a beat")
     target = f"bite://{bite.stem}" + (f"#{beat}" if beat else "") if bite.parent == HOME.resolve() else str(bite)
     subprocess.run(["open", "-a", "Bites", target], check=True)
 
