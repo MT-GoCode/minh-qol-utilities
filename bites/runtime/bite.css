@@ -28,8 +28,7 @@ svg.stage, .stage > svg, .bite-frames svg, .bite-figure svg { width: 100%; heigh
 .bite-frames, .bite-figure { display: grid; grid-template: 100% / 100%; }
 .bite-frames > * { grid-area: 1 / 1; min-height: 0; }
 .view { display: none; height: 100%; min-height: 0; }
-:root:not(.dark):not(.portrait) .light.landscape, :root:not(.dark).portrait .light.portrait,
-:root.dark:not(.portrait) .dark.landscape, :root.dark.portrait .view.dark.portrait { display: block; }
+:root:not(.dark) .view.light, :root.dark .view.dark { display: block; }
 
 /* The captions of a concept lie on each other, so its stage has one size on every beat: what its longest caption
    leaves. Four lines fit, and ten in portrait, where the stage stays about as high as it is wide. */

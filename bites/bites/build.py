@@ -19,6 +19,7 @@ BLOCK = re.compile(r"""<script\b[^>]*\btype=["']?text/(tikz|mpl)\b[^>]*>(.*?)</s
                    r"""|(<pre\b[^>]*\bdata-lang=["']?([^"'\s>]+)[^>]*>)(.*?)</pre>""", re.S)
 TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 META = re.compile(r"""<meta\b[^>]*\bname=["']?tags\b[^>]*>""")
+FOR = re.compile(r"""\bdata-for=["']?\w*["']?""")
 CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
 # A compiled block is good until its text, the colors, this package or a locked dependency changes.
 SALT = b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py"))) + (RUNTIME.parent / "uv.lock").read_bytes()
@@ -47,15 +48,16 @@ def _svg(svg: str, prefix: str) -> str:
     return re.sub(r"(url\(#)", rf"\g<1>{prefix}-", svg).replace("\n", " ")
 
 
-def _frames_html(frames: dict[str, list], prefix: str) -> str:
+def _frames_html(frames: dict[str, list], prefix: str, tag: str) -> str:
     """frames[view] is the block's [beat name, svg] list. The page shows the svg of its view."""
     names = [n for n, _ in next(iter(frames.values()))]
-    views = ["".join(f'<div class="view {view}">{_svg(f[k][1], f"{prefix}-{view.replace(" ", "-")}-{k}")}</div>'
-                     for view, f in frames.items()) for k in range(len(names))]
+    views = ["".join(f'<div class="view {mode}" data-for="{orientation}">{_svg(f[k][1], f"{prefix}-{mode}-{orientation}-{k}")}</div>'
+                     for (mode, orientation), f in ((v.split(), f) for v, f in frames.items())) for k in range(len(names))]
+    only = FOR.search(tag).group() if FOR.search(tag) else ""
     if names[0] is None:
-        return f'<div class="stage bite-figure">{views[0]}</div>'
+        return f'<div class="stage bite-figure" {only}>{views[0]}</div>'
     inner = "".join(f'<div data-beat="{html.escape(n)}">{s}</div>' for n, s in zip(names, views))
-    return f'<div class="stage bite-frames">{inner}</div>'
+    return f'<div class="stage bite-frames" {only}>{inner}</div>'
 
 
 def _pre(tag: str, lang: str, raw: str, first_line: int) -> str:
@@ -120,7 +122,7 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
 
     def compiled(m: re.Match) -> str:
         if m.group(1):
-            new = _frames_html(json.loads(files[m.start()].read_text()), f"f{m.start()}")  # unique in the page, also for two equal blocks
+            new = _frames_html(json.loads(files[m.start()].read_text()), f"f{m.start()}", src[m.start():m.start(2)])  # unique in the page, also for two equal blocks
         else:
             new = _pre(m.group(3), m.group(4), m.group(5), line(m.start(5)))
         return new + blank(m)

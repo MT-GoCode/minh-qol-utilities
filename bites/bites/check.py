@@ -33,6 +33,9 @@ def check(index: Path, offset: int) -> tuple[str, dict[tuple[str, str], dict[str
         if errors:
             where = "" if orientation == "landscape" else f"{orientation}: "
             raise BiteError("page failed:\n  " + "\n  ".join(where + e for e in dict.fromkeys(errors)))
+    beats = [list(shots[sun]) for sun, shots, _ in runs]
+    if beats[0] != beats[1]:
+        raise BiteError(f"the beats differ: landscape has {', '.join(beats[0])}, portrait has {', '.join(beats[1])}")
     return runs[0][0], {(mode, orientation): shots[mode] for orientation, (_, shots, _) in zip(ORIENTATIONS, runs) for mode in MODES}
 
 

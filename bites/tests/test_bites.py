@@ -943,6 +943,40 @@ def test_mpl_and_tikz_are_drawn_for_each_orientation(home, browse):
         assert (b - t > r - l) is tall
 
 
+TWO_VERSIONS = LIST + """<section data-concept="A"><svg class="stage" data-for="landscape" viewBox="0 0 8 4"></svg><svg class="stage" data-for="portrait" viewBox="0 0 4 8"></svg>
+<figcaption data-beat="a" data-for="landscape">Wide.</figcaption><figcaption data-beat="a" data-for="portrait">Tall.</figcaption>
+<script>bite.scene(({ stage, beat }) => { window.box = stage.getAttribute('viewBox'); beat('a'); })</script></section>
+<section data-concept="B" data-for="landscape"><div class="stage">left</div><figcaption data-beat="b">One.</figcaption></section>
+<section data-concept="B" data-for="portrait"><div class="stage">top</div><figcaption data-beat="b">Two.</figcaption><script>bite.scene(({ beat }) => beat('b'))</script></section>
+<section data-concept="C"><script type="text/mpl" data-for="landscape">ax.set_axis_off(); ax.text(.5, .5, 'wide')</script>
+<script type="text/mpl" data-for="portrait">ax.set_axis_off(); ax.text(.5, .5, 'tall')</script><figcaption data-beat="c">Three.</figcaption></section>"""
+
+
+def test_an_element_for_one_orientation_is_only_in_that_one_and_the_window_decides(home, browse):
+    built_page(home, TWO_VERSIONS)
+    seen = """[box, ...[...document.querySelectorAll('figcaption')].map(n => n.textContent), [...document.querySelectorAll('section')].map(s => s.dataset.concept).join(''),
+        document.querySelectorAll('.bite-figure').length, [...document.querySelectorAll('.view')].every(v => (v.dataset.for === 'portrait') === (innerWidth < innerHeight))]"""
+    page = browse()
+    assert page.evaluate(seen) == ["0 0 8 4", "Wide.", "One.", "Three.", "ABC", 1, True]
+    page.keyboard.press("End")
+    page.evaluate("window.old = true")
+    page.set_viewport_size({"width": 450, "height": 800})
+    page.wait_for_function("!window.old && window.bite && bite.ready")
+    assert page.evaluate("location.hash") == "#c/c"
+    page.evaluate("bite.go(0, { instant: true })")
+    assert page.evaluate(seen) == ["0 0 4 8", "Tall.", "Two.", "Three.", "ABC", 1, True]
+
+
+@pytest.mark.parametrize("find, replace, expect", [
+    ('data-for="portrait">Tall.', 'data-for="phone">Tall.', 'data-for="phone" is not landscape or portrait'),
+    ('<figcaption data-beat="b">Two.', '<figcaption data-beat="other">Two.', "animation beats [b] do not match captions [other]"),
+    ('<figcaption data-beat="b">One.', '<figcaption data-beat="other">One.', "the beats differ: landscape has a/a, b/other, c/c, portrait has a/a, b/b, c/c"),
+])
+def test_two_versions_that_do_not_fit_together_fail(home, find, replace, expect):
+    write(home, TWO_VERSIONS.replace(find, replace))
+    assert expect in refused(home)
+
+
 def swipe(page, dx, dy, ms=100, at="figcaption.on"):
     return page.evaluate("""([dx, dy, ms, at]) => { const n = document.querySelector(at), r = n.getBoundingClientRect(), x = r.x + 20, y = r.y + 9;
         const fire = (type, x, y, live) => { const e = new Event(type, { bubbles: true }), t = [{ clientX: x, clientY: y, target: n }];

@@ -314,6 +314,10 @@
   async function init() {
     fit();
     window.addEventListener('resize', onResize);
+    document.querySelectorAll('[data-for]').forEach(n => {
+      if (!['landscape', 'portrait'].includes(n.dataset.for)) fail(`data-for="${n.dataset.for}" is not landscape or portrait`);
+      if ((n.dataset.for === 'portrait') !== portrait) n.remove();
+    });
     const raw = document.querySelector('script[type^="text/"]:not([type="text/javascript"]), pre[data-lang]:not(.code)');
     if (raw) fail(`the build did not recognize this block: ${raw.outerHTML.slice(0, 80)}`);
     renderMathInElement(document.body, {
