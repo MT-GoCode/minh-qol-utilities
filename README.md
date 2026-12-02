@@ -52,6 +52,7 @@ sudo ./nextdns-sidecar/install.sh --profile-src ~/Downloads/NextDNS*.mobileconfi
 ./scripts/setup-paseo-daemon.sh
 sudo ./demonlock/register-recommended-spares.sh
 ./gitas/install.sh ~/my-accounts.ini
+./bites/setup.sh
 ```
 
 ## The tools
@@ -70,6 +71,7 @@ sudo ./demonlock/register-recommended-spares.sh
 | **pacemaker** | turn a silent long-running command into one that pings you: run it under Monitor and it detaches the job, stays quiet under 60s, then reports elapsed, silence, and whatever the job has written since the last ping. Survives Monitor expiry; `--attach` resumes. **Also runs on Linux.** | `./pacemaker/install.sh` | no |
 | **irreproachable** | keep a Paseo agent working toward a goal: one service; goal prompts after 1m idle, steers every 30m delivered into the current turn; agents acknowledge every message, and a goal whose agent cannot act goes dormant until it can (`irreproachable revive`). The agent ends it with `irreproachable clear`. **Also runs on Linux.** | `./irreproachable/install.sh` | no |
 | **gitas** | one git identity manager: per-account name/email/PAT in one 0600 file, routed automatically by remote URL (authorship *and* auth from the same trigger). All GitHub over HTTPS+PAT — no keys, no `gh auth`. **Also runs on Linux.** | `./gitas/install.sh <accounts.ini>` | no |
+| **bites** | small visual explanations for agents: one HTML file per bite (d3, SVG, three.js, p5, TikZ, matplotlib, all with LaTeX) built into a standalone click-through page, checked in headless WebKit with a screenshot per beat; `bites` CLI + Bites.app (tabs, `bite://` links). Agents use the `bites` skill. | `./bites/setup.sh` | no |
 
 **Paseo daemon (`scripts/`).** `scripts/setup-paseo-daemon.sh` is the one supported Paseo setup. On a Mac it
 runs the daemon as the LaunchAgent `sh.paseo.daemon`, started through a login zsh so agents (which inherit the

@@ -1,0 +1,54 @@
+<title>Softmax turns scores into probabilities</title>
+<meta name="tags" content="ml, softmax, attention">
+
+<style>
+  :root {
+    --score: light-dark(#3f5f9e, #8ab4f0);
+    --power: light-dark(#b8431f, #ff9d7a);
+    --total: light-dark(#8a5a00, #f0c060);
+    --prob: light-dark(#2f7a55, #6fd3a0);
+    --em: light-dark(#7b2fbe, #ff5fd2);
+  }
+  em { color: var(--em); font-style: normal; }
+</style>
+
+<script>
+  const scores = [2.0, 1.0, 0.1, -1.0];
+  const exps = scores.map(Math.exp);
+  const total = exps.reduce((a, b) => a + b);
+  const probs = exps.map(e => e / total);
+</script>
+
+<section data-concept="Softmax">
+  <svg class="stage" viewBox="0 0 640 400"></svg>
+  <pre data-lang="python">
+def softmax(s):
+    e = ⟦power:np.exp(s)⟧
+    return e / ⟦total:e.sum()⟧
+</pre>
+  <figcaption data-beat="Scores">A model gives four tokens the raw scores $\textcolor{score}{s} = (2.0,\ 1.0,\ 0.1,\ -1.0)$. A score can be negative.</figcaption>
+  <figcaption data-beat="Exponentiate">Softmax replaces each score with $\textcolor{power}{e^{\textcolor{score}{s_i}}}$. Every bar is now positive, and the largest score grows the most.</figcaption>
+  <figcaption data-beat="Normalize">Softmax divides each bar by the sum $\textcolor{total}{\sum_j e^{s_j} = 11.58}$. The four $\textcolor{prob}{p_i}$ now add to <em>exactly 1</em>.</figcaption>
+  <script>
+  bite.scene(({ section, stage, beat }) => {
+    const svg = d3.select(stage);
+    const x = d3.scaleBand().domain(d3.range(4)).range([60, 600]).padding(0.35);
+    const y = d3.scaleLinear().domain([-1.2, 7.5]).range([340, 20]);
+    const yp = d3.scaleLinear().domain([0, 0.7]).range([340, 20]);
+    const axis = svg.append('line').attr('x1', 40).attr('x2', 620).attr('y1', y(0)).attr('y2', y(0)).attr('stroke', bite.color('ink'));
+    const bar = (v, s = y) => ({ y: s(Math.max(0, v)), height: Math.abs(s(v) - s(0)) });
+    const bars = svg.selectAll('rect').data(scores).join('rect')
+      .attr('x', (_, i) => x(i)).attr('width', x.bandwidth()).attr('fill', bite.color('score'))
+      .each(function (s) { d3.select(this).attr('y', bar(s).y).attr('height', bar(s).height); });
+    scores.forEach((s, i) => bite.tex(stage, `s_${i + 1}`, x(i) + x.bandwidth() / 2, 375, { size: 18 }));
+    const code = section.querySelector('pre.code');
+
+    beat('Scores');
+    beat('Exponentiate', t => t.to(bars.nodes(), { attr: { y: (i) => bar(exps[i]).y, height: (i) => bar(exps[i]).height }, fill: bite.color('power'), duration: 0.8 })
+      .from(bite.hl(code, 'power'), { backgroundColor: 'transparent', duration: 0.01 }, '<'));
+    beat('Normalize', t => t.to(bars.nodes(), { attr: { y: (i) => bar(probs[i], yp).y, height: (i) => bar(probs[i], yp).height }, fill: bite.color('prob'), duration: 0.8 })
+      .to(axis.node(), { attr: { y1: yp(0), y2: yp(0) }, duration: 0.8 }, '<')
+      .from(bite.hl(code, 'total'), { backgroundColor: 'transparent', duration: 0.01 }, '<'));
+  });
+  </script>
+</section>

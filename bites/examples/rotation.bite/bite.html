@@ -1,0 +1,54 @@
+<title>A rotation matrix moves the basis vectors</title>
+<meta name="tags" content="linear algebra, 3d, three">
+
+<style>
+  :root {
+    --ex: light-dark(#b8431f, #ff9d7a);
+    --ey: light-dark(#3b6ea5, #8ab4f0);
+    --ez: light-dark(#2f7a55, #6fd3a0);
+    --em: light-dark(#7b2fbe, #ff5fd2);
+  }
+  em { color: var(--em); font-style: normal; }
+</style>
+
+<section data-concept="Rotation">
+  <div class="stage"></div>
+  <figcaption data-beat="Basis">The standard basis: $\textcolor{ex}{\hat{x}}$, $\textcolor{ey}{\hat{y}}$ and $\textcolor{ez}{\hat{z}}$ are the columns of the identity matrix $I$.</figcaption>
+  <figcaption data-beat="Rotate">$R_z(\theta)$ turns the space by $\theta = 60^\circ$ around $\textcolor{ez}{\hat{z}}$. The columns of $R_z$ are where $\textcolor{ex}{\hat{x}}$ and $\textcolor{ey}{\hat{y}}$ land.</figcaption>
+  <script>
+  bite.scene(({ stage, beat }) => {
+    const { Scene, PerspectiveCamera, WebGLRenderer, ArrowHelper, Vector3, Group, GridHelper, CSS2DRenderer, CSS2DObject, OrbitControls } = THREE;
+    const w = stage.clientWidth, h = stage.clientHeight;
+    const scene = new Scene();
+    const camera = new PerspectiveCamera(40, w / h, 0.1, 100);
+    camera.position.set(3.2, 2.4, 3.6);
+    const gl = new WebGLRenderer();
+    gl.setPixelRatio(devicePixelRatio); gl.setSize(w, h);
+    const labels = new CSS2DRenderer();
+    labels.setSize(w, h);
+    Object.assign(labels.domElement.style, { position: 'absolute', inset: 0 });
+    stage.append(gl.domElement, labels.domElement);
+    new OrbitControls(camera, labels.domElement);
+    scene.add(new GridHelper(4, 8));
+
+    const frame = new Group();
+    const axis = (dir, color, tex) => {
+      const a = new ArrowHelper(new Vector3(...dir), new Vector3(), 1.4, color, 0.18, 0.1);
+      const tag = new CSS2DObject(bite.texEl(tex));
+      tag.position.set(0, 1.6, 0);
+      a.add(tag);
+      return a;
+    };
+    frame.add(axis([1, 0, 0], bite.color('ex'), '\\textcolor{ex}{\\hat{x}}'), axis([0, 0, -1], bite.color('ey'), '\\textcolor{ey}{\\hat{y}}'), axis([0, 1, 0], bite.color('ez'), '\\textcolor{ez}{\\hat{z}}'));
+    scene.add(frame);
+    const params = { theta: 0 };
+    gl.setAnimationLoop(() => {
+      frame.rotation.y = params.theta;
+      gl.render(scene, camera); labels.render(scene, camera);
+    });
+
+    beat('Basis');
+    beat('Rotate', t => t.to(params, { theta: Math.PI / 3, duration: 1.2, ease: 'power2.inOut' }));
+  });
+  </script>
+</section>

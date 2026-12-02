@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "devDependencies": {
+    "three": "0.187.0",
+    "d3": "7.9.2",
+    "p5": "1.11.13",
+    "gsap": "3.15.1",
+    "katex": "0.19.1",
+    "suncalc": "2.1.4",
+    "esbuild": "0.28.2",
+    "@fontsource/source-serif-4": "5.3.1",
+    "@fontsource/inter": "5.3.0",
+    "@fontsource/jetbrains-mono": "5.3.0"
+  }
+}

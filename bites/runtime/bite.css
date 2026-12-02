@@ -1,0 +1,89 @@
+html { height: 100%; overflow: hidden; background: var(--bg); }
+body {
+  position: absolute; left: 50%; top: 50%; width: 1280px; height: 800px; margin: 0;
+  transform: translate(-50%, -50%) scale(var(--bite-scale, 1));
+  display: flex; flex-direction: column;
+  color: var(--ink);
+  font: 21px/1.55 'Source Serif 4', Georgia, serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+body > section { position: relative; display: none; flex: 1; min-height: 0; flex-direction: column; padding: 32px 77px 0; }
+body > section.on { display: flex; }
+
+.bite-stage-area {
+  flex: 1; min-height: 0; display: flex; gap: 51px;
+  align-items: center; justify-content: center;
+}
+.bite-stage-area > * { max-height: 100%; max-width: 100%; min-width: 0; }
+.stage { flex: 1 1 0; align-self: stretch; position: relative; }
+/* Shapes and text in an svg are black by default. */
+svg { fill: var(--ink); }
+/* A generated svg states every color but black. */
+.bite-frames svg, .bite-figure svg { fill: black; }
+svg.stage, .stage > svg, .bite-frames svg, .bite-figure svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.stage > canvas { display: block; }
+
+.bite-frames, .bite-figure { display: grid; grid-template: 100% / 100%; }
+.bite-frames > * { grid-area: 1 / 1; min-height: 0; }
+.mode-light, .mode-dark { height: 100%; min-height: 0; }
+:root:not(.dark) .mode-dark, :root.dark .mode-light { display: none; }
+
+/* A fixed height keeps the stage the same size on every beat. Four lines of caption fit. */
+.bite-captions { flex: 0 0 164px; box-sizing: border-box; padding: 20px 0 12px; display: flex; justify-content: center; align-items: flex-start; overflow: hidden; cursor: default; }
+figcaption { display: none; max-width: 34em; }
+figcaption.on { display: block; }
+
+pre.code {
+  flex: 0 1 auto; overflow: auto; margin: 0;
+  padding: 1em 1.2em;
+  font: 15px/1.6 'JetBrains Mono', ui-monospace, monospace;
+}
+.bite-stage-area > pre.code:not(:only-child) { max-width: 60%; }
+pre.code .line { display: block; padding: 0 .4em; margin: 0 -.4em; border-radius: 3px; }
+pre.code .mark { border-radius: 3px; }
+/* Code has the same shape in both modes: the two styles differ in color only. */
+pre.code span { font-weight: inherit !important; font-style: inherit !important; text-decoration: none !important; border: 0 !important; }
+
+.katex { font-size: 1.05em; }
+.bite-svg-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; pointer-events: none; }
+.bite-tex-abs { position: absolute; white-space: nowrap; line-height: 1; pointer-events: auto; }
+.bite-tex-abs .katex { font-size: 1em; }
+
+.bite-bar {
+  flex: 0 0 44px; display: flex; align-items: center; justify-content: center; gap: 6px;
+  border-top: 1px solid var(--grid); font: 14px 'Inter', system-ui, sans-serif; position: relative;
+}
+.bite-bar button {
+  font: inherit; color: inherit; background: none; border: 0; border-radius: 6px;
+  padding: 4px 12px; cursor: pointer;
+}
+.bite-bar button:hover, .bite-jump-beat:hover { outline: 1px solid var(--grid); }
+.bite-prev, .bite-next, .bite-replay { font-size: 18px !important; line-height: 1; }
+.bite-moon { position: absolute; right: 16px; font-size: 16px !important; opacity: .4; }
+:root.dark .bite-moon { opacity: 1; }
+.bite-title { min-width: 18em; }
+.bite-title span { margin-left: .6em; opacity: .55; }
+
+.bite-jump {
+  display: none; position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
+  max-height: 480px; overflow: auto; min-width: 22em; padding: 8px;
+  background: var(--bg); border: 1px solid var(--grid); border-radius: 10px;
+  font: 14px 'Inter', system-ui, sans-serif;
+}
+.bite-jump.on { display: block; }
+.bite-jump-concept { padding: 8px 10px 2px; font-weight: 600; }
+.bite-jump-beat {
+  display: block; width: 100%; text-align: left; font: inherit; color: inherit;
+  background: none; border: 0; border-radius: 6px; padding: 4px 10px 4px 22px; cursor: pointer;
+}
+
+.bite-toast {
+  position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
+  padding: 6px 14px; border-radius: 8px; background: var(--ink); color: var(--bg);
+  font: 13px 'Inter', system-ui, sans-serif;
+}
+.bite-error {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 10; padding: 10px 16px;
+  background: #b3261e; color: #fff; font: 14px 'JetBrains Mono', monospace; white-space: pre-wrap;
+}

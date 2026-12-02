@@ -1,0 +1,27 @@
+<title>The sigmoid and its derivative</title>
+<meta name="tags" content="ml, activation, calculus, mpl">
+
+<style>
+  :root {
+    --curve: light-dark(#3b6ea5, #8ab4f0);
+    --slope: light-dark(#b8431f, #ff9d7a);
+    --em: light-dark(#7b2fbe, #ff5fd2);
+  }
+  em { color: var(--em); font-style: normal; }
+</style>
+
+<section data-concept="Sigmoid">
+  <script type="text/mpl">
+  x = np.linspace(-6, 6, 400)
+  s = 1 / (1 + np.exp(-x))
+  ax.set_xlim(-6, 6); ax.set_ylim(-0.05, 1.05)
+  ax.axhline(0, color=grid, lw=0.8)
+  with beat("Curve"):
+      ax.plot(x, s, color=curve, lw=2.5, label=r"$\sigma(x)$")
+  with beat("Derivative"):
+      ax.plot(x, s * (1 - s), color=slope, lw=2.5, label=r"$\sigma'(x) = \sigma(x)(1-\sigma(x))$")
+      ax.legend(frameon=False, loc="upper left")
+  </script>
+  <figcaption data-beat="Curve">The sigmoid $\textcolor{curve}{\sigma(x)} = \frac{1}{1+e^{-x}}$ maps every real number into the interval $(0, 1)$.</figcaption>
+  <figcaption data-beat="Derivative">Its slope is $\textcolor{slope}{\sigma(x)(1-\sigma(x))}$. The slope is at most $0.25$, at $x = 0$, and goes to $0$ in both tails.</figcaption>
+</section>
