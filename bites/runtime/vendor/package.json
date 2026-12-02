@@ -1,6 +1,5 @@
 {
   "private": true,
-  "scripts": { "build": "bash build.sh" },
   "devDependencies": {
     "three": "0.187.0",
     "d3": "7.9.2",

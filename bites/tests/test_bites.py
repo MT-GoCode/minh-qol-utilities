@@ -5,6 +5,7 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -27,8 +28,8 @@ BEATS = {
 }
 
 
-def bites(home: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
-    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", **env}
+def bites(home: Path, *args: str) -> subprocess.CompletedProcess:
+    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
     return subprocess.run([CLI, *args], capture_output=True, text=True, env=env)
 
 
@@ -81,14 +82,14 @@ def test_example_builds_and_shows_every_beat(home, name):
         assert ImageChops.difference(tile, shot.resize((640, 400), Image.LANCZOS)).getbbox() is None
 
 
-def test_rebuild_shows_only_changed_beats_and_claude_gets_a_picture(home):
+def test_rebuild_shows_only_changed_beats_and_show_prints_a_picture(home):
     bite = copy(home, "sigmoid")
     assert "2 of 2 beats shown" in bites(home, "build", "sigmoid").stdout
     src = bite / "bite.html"
     src.write_text(src.read_text().replace("Its slope is", "The slope is"))
     assert "1 of 2 beats shown" in bites(home, "build", "sigmoid").stdout
     assert Image.open(bite / ".build/grid.png").size == (640, 432)
-    out = bites(home, "build", "sigmoid", CLAUDECODE="1").stdout
+    out = bites(home, "build", "sigmoid", "--show").stdout
     jpeg = Image.open(io.BytesIO(base64.b64decode(out.removeprefix("data:image/jpeg;base64,"), validate=True)))
     assert jpeg.size == (1288, 432)
 
@@ -255,6 +256,73 @@ def test_a_failed_build_keeps_the_last_good_page(home):
     assert not (bite / ".index.html").exists()
 
 
+def shots(home: Path, name="t"):
+    return [Image.open(p).convert("RGB") for p in sorted((home / f"{name}.bite/.build/shots").glob("*.png"))]
+
+
+def one(scene: str, beats="AB", stage='<svg class="stage" viewBox="0 0 640 400"></svg>') -> str:
+    caps = "".join(f'<figcaption data-beat="{b}">c</figcaption>' for b in beats)
+    return f'<section data-concept="C">{stage}{caps}<script>bite.scene(({{ section, stage, beat }}) => {{ {scene} }});</script></section>'
+
+
+RECT = "const r = d3.select(stage).append('rect').attr('width', 640).attr('height', 400).attr('fill', 'blue').node();"
+
+
+def test_a_set_at_the_start_of_a_beat_stays_in_that_beat(home):
+    built_page(home, one(RECT + "beat('A', t => t.from(r, { opacity: 0 })); beat('B', t => t.set(r, { attr: { fill: 'red' } }).to(r, { opacity: 0.9 }));"))
+    a, b = [s.getpixel((640, 300)) for s in shots(home)]
+    assert a == (0, 0, 255) and b[0] > 200 and b[2] < 60
+
+
+def test_an_onupdate_redraw_is_drawn_at_the_end_state(home):
+    built_page(home, one("const c = d3.select(stage).append('circle').attr('r', 30).attr('cy', 200).attr('cx', 60); const p = { x: 60 };"
+                         "beat('A'); beat('B', t => t.to(p, { x: 580, onUpdate: () => c.attr('cx', p.x) }));"))
+    a, b = shots(home)
+    assert ImageChops.difference(a.crop(STAGE), b.crop(STAGE)).getbbox()
+
+
+def test_mpl_style_does_not_reach_other_svgs(home):
+    mpl = "<section data-concept='M'><script type='text/mpl'>ax.plot([0, 1])</script><figcaption data-beat='B'>c</figcaption></section>"
+    page = built_page(home, one("d3.select(stage).append('path').attr('stroke-linecap', 'round');", beats="") .replace("</section>", "<figcaption data-beat='A'>c</figcaption></section>").replace("});</script>", "beat('A'); });</script>") + mpl)
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        tab = browser.new_page()
+        tab.goto((home / "t.bite/index.html").as_uri())
+        tab.wait_for_function("bite.ready")
+        assert tab.evaluate("getComputedStyle(document.querySelector('.stage path')).strokeLinecap") == "round"
+        browser.close()
+
+
+def test_svg_labels_are_placed_with_the_real_fonts_on_first_load(home):
+    copy(home, "softmax")
+    assert bites(home, "build", "softmax").returncode == 0
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page.goto((home / "softmax.bite/index.html").as_uri())
+        page.wait_for_function("bite.ready")
+        page.wait_for_timeout(500)
+        layer, true = page.evaluate("[new DOMMatrix(document.querySelector('.bite-svg-layer').style.transform).a, document.querySelector('svg.stage').getScreenCTM().a]")
+        browser.close()
+    assert layer == pytest.approx(true, abs=1e-4)
+
+
+@pytest.mark.parametrize("body, expect", [
+    ("<section data-concept='A'><figcaption data-beat='x'>a</figcaption><section data-concept='B'><figcaption data-beat='y'>b</figcaption></section></section>", "inside another element"),
+    ("<section data-concept='A'><script type='text/mpl'>\nwith beat('x'): pass\n</script><script type='text/mpl'>\nwith beat('x'): ax.plot([1])\n</script><figcaption data-beat='x'>a</figcaption></section>", "two blocks with beats"),
+    ("<img src='pic.png'><section data-concept='A'><figcaption data-beat='x'>a</figcaption></section>", "must be standalone"),
+    (one("bite.tex(d3.select(stage).append('g').node(), 'x', 0, 0); beat('A'); beat('B');"), "takes the <svg> itself"),
+    ("<section data-concept='A'><script type='text/tikz'>\n\\begin{tikzpicture}\n\\node{a};\n\\end{tikzpicture}\n</script><figcaption data-beat='x'>a</figcaption></section>\n<script>\nlet y = 1;\nfoo( }\n</script>", "bite.html:8: Unexpected token"),
+])
+def test_bad_page_fails_build(home, body, expect):
+    bite = home / "t.bite"
+    bite.mkdir()
+    (bite / "bite.html").write_text("<title>t</title>" + body)
+    Image.new("RGB", (8, 8)).save(bite / "pic.png")
+    r = bites(home, "build", "t")
+    assert r.returncode != 0 and expect in r.stderr, r.stderr
+
+
 def test_print_in_mpl_is_harmless(home):
     bite = copy(home, "sigmoid")
     src = bite / "bite.html"
@@ -297,14 +365,19 @@ def app(tmp_path):
     subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True, capture_output=True)
     home = tmp_path / "home"
     (home / "bites").mkdir(parents=True)
-    process = []
 
-    def launch():
-        process.append(subprocess.Popen([bundle / "Contents/MacOS/Bites"], env={**os.environ, "CFFIXED_USER_HOME": str(home)}))
+    def pid():
+        out = subprocess.run(["pgrep", "-f", str(bundle / "Contents/MacOS/Bites")], capture_output=True, text=True).stdout
+        return int(out) if out else None
+
+    def launch(*urls):
+        # open returns once LaunchServices has the app running, so a later `send` reaches this instance.
+        subprocess.run(["open", "-g", "-n", "-a", bundle, "--env", f"CFFIXED_USER_HOME={home}", *urls], check=True)
 
     def quit_app():
-        process[-1].terminate()
-        process[-1].wait(10)
+        os.kill(pid(), signal.SIGTERM)
+        while pid():
+            time.sleep(0.1)
 
     def send(*targets):
         subprocess.run(["open", "-g", "-a", bundle, *targets], check=True)
@@ -319,7 +392,7 @@ def app(tmp_path):
         return links
 
     yield home, launch, quit_app, send, session
-    if process and process[-1].poll() is None:
+    if pid():
         quit_app()
     subprocess.run([LSREGISTER, "-u", bundle], capture_output=True)
 
@@ -330,7 +403,6 @@ def test_app_keeps_one_tab_per_bite_and_restores_tabs_in_order(app):
         copy(home / "bites", name)
         assert bites(home / "bites", "build", name).returncode == 0
     launch()
-    time.sleep(1)
     links = []
     for name in ("softmax", "descent", "sigmoid"):
         send(home / f"bites/{name}.bite")
@@ -340,6 +412,21 @@ def test_app_keeps_one_tab_per_bite_and_restores_tabs_in_order(app):
     links[0] = "bite://softmax#softmax/normalize"
     assert session(links) == links
     quit_app()
+    links = [links[2], links[0], links[1]]
+    file = home / "Library/Application Support/Bites/session.json"
+    file.write_text(json.dumps(["bite://deleted#a/b", *links]))  # restore drops the dead link and saves the rest
     launch()
-    time.sleep(3)
+    assert session(links) == links
+
+
+def test_a_link_that_launches_the_app_wins_over_the_restored_session(app):
+    home, launch, quit_app, send, session = app
+    for name in ("softmax", "descent"):
+        copy(home / "bites", name)
+        assert bites(home / "bites", "build", name).returncode == 0
+    file = home / "Library/Application Support/Bites/session.json"
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps(["bite://descent#descent/step", "bite://softmax#softmax/scores"]))
+    launch("bite://softmax#softmax/normalize")
+    links = ["bite://descent#descent/step", "bite://softmax#softmax/normalize"]
     assert session(links) == links

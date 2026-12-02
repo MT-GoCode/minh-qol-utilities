@@ -34,9 +34,13 @@ def _mpl(block: str, first_line: int) -> list[tuple[str | None, str]]:
 
 def _svg(svg: str, prefix: str) -> str:
     svg = re.sub(r"<\?xml.*?\?>|<!DOCTYPE.*?>|<!--.*?-->", "", svg, flags=re.S).strip()
+    # matplotlib's one rule, `*{...}`, would style every svg in the page. Its root inherits it down instead.
+    if rule := re.search(r"<style[^>]*>\s*\*\{([^}]*)\}\s*</style>", svg):
+        svg = svg.replace(rule.group(), "").replace("<svg ", f'<svg style="{rule.group(1)}" ', 1)
+    assert "<style" not in svg, "a stylesheet in a generated svg applies to the whole page"
     svg = re.sub(r"""(\bid=["'])""", rf"\g<1>{prefix}-", svg)
     svg = re.sub(r"""(href=["']#)""", rf"\g<1>{prefix}-", svg)
-    return re.sub(r"(url\(#)", rf"\g<1>{prefix}-", svg)
+    return re.sub(r"(url\(#)", rf"\g<1>{prefix}-", svg).replace("\n", " ")
 
 
 def _frames_html(frames: list, key: str) -> str:
@@ -54,7 +58,10 @@ def build(bite: Path) -> str:
     if not title:
         raise BiteError("bite.html: needs a <title>")
     meta_tag = META.search(src)
-    tags = CONTENT.search(meta_tag.group()).group(2) if meta_tag else ""
+    content = CONTENT.search(meta_tag.group()) if meta_tag else None
+    if meta_tag and not content:
+        raise BiteError('bite.html: the tags meta needs content="..."')
+    tags = content.group(2) if content else ""
     out = bite / ".build"
     cache = out / "cache"
     cache.mkdir(parents=True, exist_ok=True)
@@ -85,10 +92,12 @@ def build(bite: Path) -> str:
             parts.append(_frames_html(json.loads((cache / f"{key}.json").read_text()), key))
         else:
             parts.append(code.highlight(m.group(3), m.group(4), src.count("\n", 0, m.start(4)) + 1))
+        parts.append("\n" * m.group().count("\n"))  # keeps every later line at its bite.html line
         pos = m.end()
     parts.append(src[pos:])
     page_src = "".join(parts)
-    body = META.sub("", TITLE.sub("", page_src, count=1), count=1)
+    blank = lambda m: "\n" * m.group().count("\n")
+    body = META.sub(blank, TITLE.sub(blank, page_src, count=1), count=1)
 
     fill = {
         "head": title.group(),
@@ -104,7 +113,7 @@ def build(bite: Path) -> str:
     draft = bite / ".index.html"  # replaces the last good page only when it passes
     draft.write_text(page)
     try:
-        shots = check(draft)
+        shots = check(draft, page[:page.rindex(body)].count("\n"))
     except BiteError:
         draft.unlink()
         raise

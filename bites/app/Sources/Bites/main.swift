@@ -8,7 +8,7 @@ enum Bites {
         if url.scheme == "bite", let slug = url.host, !slug.isEmpty {
             return (home.appendingPathComponent("\(slug).bite"), url.fragment)
         }
-        return url.isFileURL ? (url.resolvingSymlinksInPath(), nil) : nil
+        return url.isFileURL ? (URL(fileURLWithPath: url.path).resolvingSymlinksInPath(), url.fragment) : nil
     }
 
     static func link(_ folder: URL, beat: String?) -> String {
@@ -62,43 +62,54 @@ enum Session {
         try! encoder.encode(links).write(to: file, options: .atomic)
     }
 
-    static func restore() {
-        guard let data = try? Data(contentsOf: file) else { return }
+    static func restore(then done: @escaping () -> Void) {
+        guard let data = try? Data(contentsOf: file) else { return done() }
         // A bite deleted since the last session is not reopened.
         let urls = try! JSONDecoder().decode([String].self, from: data).compactMap(URL.init(string:)).filter {
             Bites.resolve($0).map { FileManager.default.fileExists(atPath: $0.folder.appendingPathComponent("index.html").path) } ?? false
         }
         frozen = true
-        openInOrder(urls[...])
-    }
-
-    private static func openInOrder(_ urls: ArraySlice<URL>) {
-        guard let next = urls.first else {
+        openInOrder(urls[...]) {
             frozen = false
             save()
-            return
+            done()
         }
+    }
+
+    static func openInOrder(_ urls: ArraySlice<URL>, then done: @escaping () -> Void) {
+        guard let next = urls.first else { return done() }
         let previous = NSDocumentController.shared.documents.last?.windowControllers.first?.window
         Bites.open(next) {
             let opened = NSDocumentController.shared.documents.last?.windowControllers.first?.window
             if let previous, let opened, previous !== opened { previous.addTabbedWindow(opened, ordered: .above) }
-            openInOrder(urls.dropFirst())
+            openInOrder(urls.dropFirst(), then: done)
         }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// URLs that arrive before the session is back. They open last, so a clicked link ends up in front.
+    private var waiting: [URL]? = []
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = true
+        NSApp.appearance = NSAppearance(named: .aqua)  // bites are paper-colored
         NSApp.mainMenu = makeMenu()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Session.restore()
-        if NSDocumentController.shared.documents.isEmpty { Launcher.show() }
+        Session.restore { [self] in
+            let urls = waiting ?? []
+            waiting = nil
+            Session.openInOrder(urls[...]) {
+                if NSDocumentController.shared.documents.isEmpty { Launcher.show() }
+            }
+        }
     }
 
-    func application(_ application: NSApplication, open urls: [URL]) { urls.forEach { Bites.open($0) } }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if waiting != nil { waiting! += urls } else { Session.openInOrder(urls[...]) {} }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Session.save()
@@ -138,7 +149,9 @@ private func makeMenu() -> NSMenu {
         item("Close Tab", "performClose:", "w"),
     ])
     _ = menu("Edit", [
+        item("Cut", "cut:", "x"),
         item("Copy", "copy:", "c"),
+        item("Paste", "paste:", "v"),
         item("Select All", "selectAll:", "a"),
         item("Copy Link to This Beat", "copyBiteLink:", "c", [.control, .shift]),
     ])

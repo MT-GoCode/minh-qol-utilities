@@ -44,7 +44,8 @@
 
   // A label centered on (x, y): SVG user units for an <svg> parent, CSS pixels for any other element.
   bite.tex = (parent, src, x, y, { size = 20, display = false } = {}) => {
-    const layer = parent instanceof SVGElement ? svgLayer(parent.ownerSVGElement || parent) : parent;
+    if (parent instanceof SVGElement && !(parent instanceof SVGSVGElement)) fail('bite.tex takes the <svg> itself, not an element inside it');
+    const layer = parent instanceof SVGElement ? svgLayer(parent) : parent;
     if (getComputedStyle(layer).position === 'static') layer.style.position = 'relative';
     const tag = el('div', 'bite-tex-abs');
     Object.assign(tag.style, { left: `${x}px`, top: `${y}px`, fontSize: `${size}px` });
@@ -70,6 +71,8 @@
   };
 
   const concepts = [];
+  // A gap between beats: without it a beat's end is the next label's time, and a t.set() there shows early.
+  const GAP = 0.01;
 
   function layout(section) {
     const name = section.dataset.concept || fail('every <section> needs data-concept="Name"');
@@ -83,31 +86,35 @@
       else if (c.tagName !== 'SCRIPT') area.append(c);
     });
     section.append(area, capBox);
-    const frames = section.querySelector('.bite-frames');
+    const [frames, extra] = section.querySelectorAll('.bite-frames');
+    if (extra) fail(`concept "${name}" has two blocks with beats`);
     if (frames && scenes.has(section)) fail(`concept "${name}" has both beat frames and a bite.scene`);
     return { name, section, captions, beatNames: captions.map(c => c.dataset.beat), frames, tl: null };
   }
 
   function buildTimeline(c) {
     const tl = gsap.timeline({ paused: true });
-    let names = [];
+    const names = [];
+    const mark = name => {
+      if (names.length) tl.to({}, { duration: GAP });
+      names.push(name);
+      tl.addLabel(name);
+    };
     if (scenes.has(c.section)) {
       scenes.get(c.section)({
-        section: c.section, stage: c.section.querySelector('.stage'), tl,
-        beat: (name, add) => { names.push(name); tl.addLabel(name); if (add) add(tl); },
+        section: c.section, stage: c.section.querySelector('.stage'),
+        beat: (name, add) => { mark(name); if (add) add(tl); },
       });
     } else if (c.frames) {
       const frames = [...c.frames.children];
-      names = frames.map(f => f.dataset.beat);
       gsap.set(frames, { autoAlpha: 0 });
       frames.forEach((f, k) => {
-        tl.addLabel(names[k]);
+        mark(f.dataset.beat);
         tl.fromTo(f, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5 });
         if (k) tl.set(frames[k - 1], { autoAlpha: 0 });
       });
     } else {
-      names = c.beatNames;
-      names.forEach(n => tl.addLabel(n));
+      c.beatNames.forEach(mark);
     }
     if (!sameList(names, c.beatNames)) {
       fail(`concept "${c.name}": animation beats [${names.join(', ')}] do not match captions [${c.beatNames.join(', ')}]`);
@@ -128,10 +135,11 @@
     if (box.scrollHeight > box.clientHeight) fail(`the caption of "${b.name}" is too long for its box`);
     const next = bite.beats[i + 1];
     const start = c.tl.labels[b.name];
-    const end = next && next.concept === c ? c.tl.labels[next.name] : c.tl.duration();
+    const end = next && next.concept === c ? c.tl.labels[next.name] - GAP / 2 : c.tl.duration();
     if (playing) playing.kill();
-    c.tl.pause().seek(start);
-    if (instant) c.tl.seek(end);
+    // false: run callbacks too, so an onUpdate redraw sees every seek.
+    c.tl.pause().seek(start, false);
+    if (instant) c.tl.seek(end, false);
     else playing = c.tl.tweenFromTo(start, end);
     cur = i;
     bar.title.replaceChildren(`${c.name} · ${b.name} `, el('span', '', `${i + 1}/${bite.beats.length}`));
@@ -200,6 +208,8 @@
     checkMath(document.body);
     const sections = [...document.querySelectorAll('body > section')];
     if (!sections.length) fail('a bite needs at least one <section data-concept="...">');
+    if (document.querySelectorAll('section').length !== sections.length) fail('a <section> is inside another element (a missing </section>?)');
+    if (document.querySelectorAll('figcaption').length !== document.querySelectorAll('body > section > figcaption').length) fail('a <figcaption> is not a direct child of a <section>');
     sections.forEach(s => concepts.push(layout(s)));
     concepts.forEach(c => c.captions.forEach((caption, k) => {
       bite.beats.push({ concept: c, name: c.beatNames[k], caption, index: bite.beats.length, id: `${slug(c.name)}/${slug(c.beatNames[k])}` });
@@ -218,7 +228,7 @@
       return Math.max(0, i);
     };
     window.addEventListener('hashchange', () => go(fromHash()));
-    await document.fonts.ready;
+    await Promise.all([...document.fonts].map(f => f.load()));  // layout is measured before text is first shown
     go(fromHash());
     bite.ready = true;
   }

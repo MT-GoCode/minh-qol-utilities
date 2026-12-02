@@ -1,6 +1,7 @@
 """Loads a built bite in headless WebKit, fails on any error, and screenshots every beat into one grid."""
 import io
 import math
+import re
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -12,23 +13,28 @@ VIEW = {"width": 1280, "height": 800}  # the runtime's fixed page size (bite.css
 COLS, TILE, GAP, STRIP = 3, (640, 400), 8, 32
 
 
-def check(index: Path) -> dict[str, bytes]:
-    """Beat id -> PNG of that beat at its end state."""
+def check(index: Path, offset: int) -> dict[str, bytes]:
+    """Beat id -> PNG of that beat at its end state. Page line n is bite.html line n - offset."""
     errors: list[str] = []
     shots: dict[str, bytes] = {}
 
     def route(r):
-        if r.request.url.startswith(("file:", "data:", "blob:")):
+        if r.request.url.startswith(("data:", "blob:")) or r.request.url == index.as_uri():
             r.continue_()
         else:
-            errors.append(f"network request to {r.request.url}: a bite must be standalone")
+            errors.append(f"loads {r.request.url}: a bite must be standalone")
             r.abort()
+
+    def located(e: Error) -> str:
+        lines = [int(n) - offset for n in re.findall(rf"/{re.escape(index.name)}:(\d+)", e.stack or "")]
+        line = next((n for n in lines if n > 0), None)
+        return f"bite.html:{line}: {e.message}" if line else e.message
 
     with sync_playwright() as p:
         browser = p.webkit.launch()
         page = browser.new_page(viewport=VIEW)
         page.route("**/*", route)
-        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("pageerror", lambda e: errors.append(located(e)))
         page.on("console", lambda m: m.type == "error" and errors.append(m.text))
         try:
             page.goto(index.as_uri())
@@ -38,7 +44,7 @@ def check(index: Path) -> dict[str, bytes]:
                 page.evaluate("i => bite.go(i, { instant: true })", i)
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 shots[beat] = page.screenshot()
-            if failed := page.evaluate("bite.error"):
+            if not errors and (failed := page.evaluate("bite.error")):
                 errors.append(failed)
         except Error as e:
             errors.append(e.message)

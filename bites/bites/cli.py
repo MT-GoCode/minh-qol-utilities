@@ -2,7 +2,6 @@ import argparse
 import base64
 import io
 import json
-import os
 import subprocess
 import sys
 import time
@@ -28,7 +27,7 @@ def cmd_build(args) -> None:
     except BiteError as e:
         sys.exit(f"bites: {e}")
     grid = bite / ".build/grid.png"
-    if os.environ.get("CLAUDECODE"):  # its Bash tool shows stdout as a picture when that is one data URI
+    if args.show:
         from PIL import Image
 
         jpeg = io.BytesIO()
@@ -64,6 +63,8 @@ def main() -> None:
     sub = p.add_subparsers(required=True)
     b = sub.add_parser("build", help="build and check a bite, and show a grid of its beats")
     b.add_argument("bite", help="slug in ~/bites, or a path to a .bite folder")
+    b.add_argument("--show", action="store_true",
+                   help="print the grid as one data URI, which Claude Code's Bash tool shows as a picture")
     b.set_defaults(fn=cmd_build)
     o = sub.add_parser("open", help="show a bite in Bites.app (one tab per bite)")
     o.add_argument("bite", help="slug, path, or bite://slug#concept/beat")
