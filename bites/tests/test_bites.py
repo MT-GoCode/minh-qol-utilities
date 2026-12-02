@@ -522,6 +522,12 @@ def test_code_marks_and_lines_are_addressable(softmax_page):
         "    e = np.exp(s)", "    return e / e.sum()"]
 
 
+def test_a_code_mark_takes_the_color_of_its_name(home, browse):
+    built_page(home, LIST + html("<pre data-lang='python'>\n⟦score:a⟧ = ⟦other:b⟧\n</pre>"))
+    tints = browse().evaluate("[...document.querySelectorAll('.mark')].map(m => getComputedStyle(m).backgroundColor)")
+    assert tints == ["rgba(63, 95, 158, 0.2)", "rgba(0, 0, 0, 0.2)"]
+
+
 def test_a_set_at_the_start_of_a_beat_stays_in_that_beat(home):
     built_page(home, one(RECT + "beat('A', t => t.from(r, { opacity: 0 })); beat('B', t => t.set(r, { attr: { fill: 'red' } }).to(r, { opacity: 0.9 }));"))
     a, b = [s.getpixel((640, 300)) for s in shots(home)]
