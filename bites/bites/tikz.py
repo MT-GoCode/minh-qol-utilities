@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 from . import BiteError, tex_bin
+from .colors import HARNESS
 
 NEAR = re.compile(r"[ \t]*%+[ \t]*beat\b.*", re.I)
 MARKER = re.compile(r"[ \t]*%%[ \t]*beat:[ \t]*(.+?)[ \t]*")
@@ -21,6 +22,10 @@ MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.18}
 \usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,decorations.pathreplacing,shapes,3d}
+%COLORS%
+\tikzset{every picture/.append style={color=ink}}
+\pgfplotsset{every axis/.append style={grid style={draw=grid}, major grid style={draw=grid}, minor grid style={draw=grid},
+  every tick/.append style={draw=ink}, legend style={fill=bg, draw=grid}}}
 \makeatletter
 \def\bitesave{\xdef\bitebox{\global\pgf@picminx=\the\pgf@picminx\global\pgf@picminy=\the\pgf@picminy
   \global\pgf@picmaxx=\the\pgf@picmaxx\global\pgf@picmaxy=\the\pgf@picmaxy}}
@@ -32,7 +37,7 @@ MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 """
 
 
-def compile_tikz(block: str, first_line: int) -> list[tuple[str | None, str]]:
+def compile_tikz(block: str, first_line: int, palette: dict[str, str]) -> list[tuple[str | None, str]]:
     lines = block.split("\n")
     at = [[i for i, l in enumerate(lines) if tag in l] for tag in (BEGIN, END)]
     if [len(a) for a in at] != [1, 1]:
@@ -61,7 +66,7 @@ def compile_tikz(block: str, first_line: int) -> list[tuple[str | None, str]]:
         (d / "pre.tex").write_text("\n".join(lines[:begin]))
         for name, text in files.items():
             (d / f"{name}.tex").write_text(text)
-        (d / "main.tex").write_text(MAIN.replace("%PAGES%", "\n".join(f"\\input{{{n}.tex}}" for n in files)))
+        (d / "main.tex").write_text(MAIN.replace("%COLORS%", _colors(palette)).replace("%PAGES%", "\n".join(f"\\input{{{n}.tex}}" for n in files)))
         bin_ = tex_bin()
         run = subprocess.run([bin_ / "latex", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
                              cwd=d, capture_output=True, text=True, errors="replace")
@@ -74,6 +79,12 @@ def compile_tikz(block: str, first_line: int) -> list[tuple[str | None, str]]:
             raise BiteError(f"bite.html:{first_line}: dvisvgm failed\n{run.stderr.strip()}")
         full, *cut = [p.read_text() for p in svgs]
         return list(zip(names or [None], [*cut, full]))
+
+
+def _colors(palette: dict[str, str]) -> str:
+    define = "\n".join(f"\\definecolor{{{n}}}{{HTML}}{{{v[1:].upper()}}}" for n, v in palette.items())
+    cycle = [n for n in palette if n not in HARNESS and not n.startswith("wash")] or ["ink"]
+    return define + "\n\\pgfplotsset{cycle list={" + ",".join(f"{{{n}}}" for n in cycle) + "}}"
 
 
 def _latex_error(log: str, first_line: int) -> str:

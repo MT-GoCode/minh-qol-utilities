@@ -7,6 +7,7 @@ import { gsap } from 'gsap';
 import { MorphSVGPlugin } from 'gsap/MorphSVGPlugin';
 import { DrawSVGPlugin } from 'gsap/DrawSVGPlugin';
 import { MotionPathPlugin } from 'gsap/MotionPathPlugin';
+import * as SunCalc from 'suncalc';
 import katex from 'katex';
 import renderMathInElement from 'katex/contrib/auto-render';
 import 'katex/contrib/copy-tex';
@@ -15,5 +16,5 @@ gsap.registerPlugin(MorphSVGPlugin, DrawSVGPlugin, MotionPathPlugin);
 
 Object.assign(window, {
   THREE: { ...THREE_CORE, OrbitControls, CSS2DRenderer, CSS2DObject },
-  d3, p5, gsap, MorphSVGPlugin, DrawSVGPlugin, MotionPathPlugin, katex, renderMathInElement,
+  d3, p5, gsap, MorphSVGPlugin, DrawSVGPlugin, MotionPathPlugin, SunCalc, katex, renderMathInElement,
 });

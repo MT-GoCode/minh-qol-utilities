@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
@@ -55,9 +56,13 @@ def test_highlight_marks_cross_tokens_and_lines():
 
 # ---------------------------------------------------------------- build each example
 
+def pixels(img: Image.Image) -> list[tuple]:
+    return [tuple(p) for p in np.asarray(img).reshape(-1, 3).tolist()]
+
+
 def ink(img: Image.Image) -> int:
-    """Pixels that differ from the paper background."""
-    flat = Image.new("RGB", img.size, "#faf9f5")
+    """Pixels that differ from the background."""
+    flat = Image.new("RGB", img.size, img.getpixel((0, 0)))
     return sum(ImageChops.difference(img, flat).convert("L").point(lambda v: v > 12 and 255).histogram()[1:])
 
 
@@ -123,7 +128,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 %% beat: Two
   \begin{scope}[on background layer]\fill[red, fill opacity=0.5] (-3,-3) rectangle (4,4);\end{scope}
 \end{tikzpicture}</script><figcaption data-beat="One">a</figcaption><figcaption data-beat="Two">b</figcaption></section>""")
-    frames = re.findall(r"<div data-beat=.*?</svg></div>", page, re.S)
+    frames = re.findall(r'<div data-beat="[^"]*"><div class="mode-light">.*?</div>', page, re.S)
     assert len(frames) == 2
     boxes = [re.search(r"viewBox='([^']+)'", f).group(1) for f in frames]
     assert boxes[0] == boxes[1]
@@ -134,7 +139,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 def test_two_tikz_blocks_do_not_share_ids(home):
     block = r"<section data-concept='C%d'><script type='text/tikz'>\begin{tikzpicture}\node{%s};\end{tikzpicture}</script><figcaption data-beat='B'>c</figcaption></section>"
     page = built_page(home, block % (1, "abc") + block % (2, r"\textsf{abc}"))
-    svgs = re.findall(r'<div class="stage bite-figure">(<svg.*?</svg>)', page, re.S)
+    svgs = re.findall(r'<div class="mode-light">(<svg.*?</svg>)', page, re.S)
     ids = [set(re.findall(r"""\bid=["']([^"']+)""", s)) for s in svgs]
     assert len(ids) == 2 and all(ids) and not ids[0] & ids[1]
     for s, own in zip(svgs, ids):
@@ -149,17 +154,17 @@ def line_of(bite: Path, text: str) -> int:
 
 @pytest.mark.parametrize("name, find, replace, expect", [
     ("softmax", 'data-beat="Normalize"', 'data-beat="Normalise"', "do not match captions"),
-    ("softmax", "⟦exp:np.exp(s)⟧", "⟦np.exp(s)⟧", "a mark is ⟦name:text⟧"),
+    ("softmax", "⟦power:np.exp(s)⟧", "⟦np.exp(s)⟧", "a mark is ⟦name:text⟧"),
     ("softmax", "const total =", "const total = undefinedThing +", "undefinedThing"),
-    ("softmax", "$e^{s_i}$", "$e^{s_i$", "unrendered math"),
+    ("softmax", "{s_i}}}$.", "{s_i}}$.", "unrendered math"),
     ("softmax", "<title>Softmax turns scores into probabilities</title>", "", "needs a <title>"),
     ("residual", r"\draw[->] (ln1) -- (attn);", r"\drawx[->] (ln1) -- (attn);", "TikZ: Undefined control sequence"),
     ("sigmoid", "s = 1 / (1 + np.exp(-x))", "s = 1 / (1 + np.exq(-x))", "mpl: AttributeError"),
     ("rotation", "beat('Rotate'", "beat('Spin'", "do not match captions"),
-    ("softmax", "⟦exp:np.exp(s)⟧", "⟦exp:np.exp(s)", "an unclosed or nested"),
-    ("softmax", "bite.hl(code, 'sum')", "bite.hl(code, 'nope')", "bite.hl found nothing"),
+    ("softmax", "⟦power:np.exp(s)⟧", "⟦power:np.exp(s)", "an unclosed or nested"),
+    ("softmax", "bite.hl(code, 'total')", "bite.hl(code, 'nope')", "bite.hl found nothing"),
     ("softmax", "const svg = d3.select(stage);", "const svg = d3.select(stage); svg.append('text').text('$x^2$');", "unrendered math"),
-    ("softmax", "The four bars now add to exactly 1.", "The four bars now add to exactly 1. " * 12, "too long for its box"),
+    ("softmax", "Softmax divides each bar", "Softmax divides each bar " * 12 + "each bar", "too long for its box"),
     ("softmax", "<pre data-lang=", "<img src='https://example.com/a.png'><pre data-lang=", "must be standalone"),
     ("softmax", '<pre data-lang="python">', '<pre data-lang = "python">', "did not recognize this block"),
     ("sigmoid", "s = 1 / (1 + np.exp(-x))", "s = 1 / (1 + np.exp(-x)", "mpl: SyntaxError"),
@@ -236,7 +241,7 @@ def test_copy_gives_latex_source(softmax_page):
         k.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
         return dt.getData('text/plain');
     }""")
-    assert copied == r"$s = (2.0,\ 1.0,\ 0.1,\ -1.0)$"
+    assert copied == r"$\textcolor{score}{s} = (2.0,\ 1.0,\ 0.1,\ -1.0)$"
 
 
 def test_clicks_and_jump_list_reach_the_right_beat(softmax_page):
@@ -267,7 +272,7 @@ def test_svg_labels_sit_on_their_points(softmax_page, viewport):
 
 def test_code_marks_and_lines_are_addressable(softmax_page):
     page = softmax_page
-    assert page.evaluate("bite.hl(document.querySelector('pre.code'), 'exp').map(e => e.textContent).join('')") == "np.exp(s)"
+    assert page.evaluate("bite.hl(document.querySelector('pre.code'), 'power').map(e => e.textContent).join('')") == "np.exp(s)"
     assert page.evaluate("bite.hl(document.querySelector('pre.code'), '2-3').map(e => e.textContent)") == [
         "    e = np.exp(s)", "    return e / e.sum()"]
 
@@ -342,10 +347,10 @@ def test_gsap_positions_are_relative_to_the_beat(home, position):
 
 
 def test_a_later_mpl_frame_replaces_the_earlier_one(home):
-    built_page(home, "<section data-concept='M'><script type='text/mpl'>\nax.axis('off')\nwith beat('A'): ax.plot([0, 1], color='#ff0000', lw=9)\n"
-                     "ax.clear(); ax.axis('off')\nwith beat('B'): ax.plot([1, 0], color='#0000ff', lw=9)\n</script>"
+    built_page(home, "<section data-concept='M'><script type='text/mpl'>\nax.axis('off')\nwith beat('A'): ax.plot([0, 1], color='red', lw=9)\n"
+                     "ax.clear(); ax.axis('off')\nwith beat('B'): ax.plot([1, 0], color='blue', lw=9)\n</script>"
                      "<figcaption data-beat='A'>a</figcaption><figcaption data-beat='B'>b</figcaption></section>")
-    a, b = [set(s.getdata()) for s in shots(home)]
+    a, b = [set(pixels(s)) for s in shots(home)]
     assert (255, 0, 0) in a and (255, 0, 0) not in b and (0, 0, 255) in b
 
 
@@ -366,6 +371,116 @@ def test_p5_pointer_is_in_canvas_pixels_at_any_window_size(home):
     assert got == pytest.approx(want, abs=2)
 
 
+LIST = "<style>:root { --score: light-dark(#3f5f9e, #8ab4f0); --washy: light-dark(#eeeeee, #222222); }</style>"
+
+
+def on(home, name="t", mode="light", **clock):
+    """A page of a built bite, in a given mode or at a fixed time."""
+    p = sync_playwright().start()
+    page = p.webkit.launch().new_page(viewport={"width": 1280, "height": 800})
+    if clock:
+        page.clock.set_fixed_time(clock["at"])
+    page.goto((home / f"{name}.bite/index.html").as_uri() + ("" if clock else f"?mode={mode}"))
+    page.wait_for_function("bite.ready")
+    page.stop = p.stop
+    return page
+
+
+@pytest.mark.parametrize("at, dark", [("2026-12-01T20:00:00Z", False), ("2026-12-02T06:00:00Z", True)])  # noon and 22:00 in Los Angeles
+def test_day_is_white_and_night_is_black(home, at, dark):
+    page_source = built_page(home, one("beat('A'); beat('B');"))
+    (home / "t.bite/index.html").write_text(re.sub(r'data-sun="[^"]+"', 'data-sun="34.05,-118.24"', page_source, count=1))
+    page = on(home, at=at)
+    assert page.evaluate("document.documentElement.classList.contains('dark')") is dark
+    assert shot(page).getpixel((5, 5)) == ((0, 0, 0) if dark else (255, 255, 255))
+    page.stop()
+
+
+@pytest.mark.parametrize("press", [lambda p: p.keyboard.press("D"), lambda p: p.click(".bite-moon")])
+def test_switching_mode_keeps_the_beat_at_its_end_state(home, press):
+    copy(home, "softmax")
+    assert bites(home, "build", "softmax").returncode == 0
+    page = on(home, "softmax")
+    page.keyboard.press("End")
+    press(page)
+    page.wait_for_function("location.search === '?mode=dark' && window.bite && bite.ready")
+    assert page.evaluate("location.hash") == "#softmax/normalize"
+    dark = shot(page)
+    page.evaluate("bite.go(2, { instant: true })")
+    assert ImageChops.difference(dark, shot(page)).getbbox() is None
+    assert dark.getpixel((5, 5)) == (0, 0, 0)
+    page.stop()
+
+
+@pytest.mark.parametrize("name", BEATS)
+@pytest.mark.parametrize("mode, paper", [("light", (255, 255, 255)), ("dark", (0, 0, 0))])
+def test_every_tool_draws_clearly_in_both_modes(home, name, mode, paper):
+    copy(home, name)
+    assert bites(home, "build", name).returncode == 0
+    page = on(home, name, mode)
+    page.evaluate("bite.go(bite.beats.length - 1, { instant: true })")
+    stage = shot(page).crop(STAGE)
+    page.stop()
+    assert stage.getpixel((2, 2)) == paper
+    assert sum(max(abs(a - b) for a, b in zip(px, paper)) > 100 for px in pixels(stage)) > 2000
+
+
+def test_color_names_reach_latex_js_p5_tikz_and_mpl(home):
+    tikz = "<section data-concept='T'><script type='text/tikz'>\\begin{tikzpicture}\\fill[score] (0,0) rectangle (4,3);\\end{tikzpicture}</script><figcaption data-beat='t'>$\\textcolor{score}{x}$</figcaption></section>"
+    mpl = "<section data-concept='M'><script type='text/mpl'>ax.axis('off'); ax.fill_between([0, 1], [1, 1], color=score)</script><figcaption data-beat='m'>c</figcaption></section>"
+    svg = one(RECT.replace("'blue'", "bite.color('score')") + "beat('A'); beat('B');")
+    p5 = one("new p5(s => { s.setup = () => s.createCanvas(600, 400); s.draw = () => { s.fill(bite.color('score')); s.rect(0, 0, 600, 400); }; }, stage); beat('A'); beat('B');", stage='<div class="stage"></div>').replace("data-concept=\"C\"", "data-concept=\"P\"")
+    p5 = p5.replace('data-concept="C"', 'data-concept="P"')
+    built_page(home, LIST + tikz + mpl + svg + p5)
+    for mode, rgb in (("light", (0x3f, 0x5f, 0x9e)), ("dark", (0x8a, 0xb4, 0xf0))):
+        page = on(home, mode=mode)
+        for i in (0, 1, 2, 4):
+            page.evaluate("i => bite.go(i, { instant: true })", i)
+            page.wait_for_timeout(100)
+            assert sum(px == rgb for px in pixels(shot(page).crop(STAGE))) > 5000, (mode, i)
+        page.evaluate("bite.go(0)")
+        assert page.evaluate("getComputedStyle([...document.querySelectorAll('figcaption.on .katex-html .mord')].find(n => n.textContent === 'x')).color") == f"rgb{rgb}"
+        page.stop()
+
+
+def test_p5_draws_in_ink_by_default(home):
+    built_page(home, one("new p5(s => { s.setup = () => s.createCanvas(400, 300); s.draw = () => s.rect(50, 50, 200, 200); }, stage); beat('A'); beat('B');", stage='<div class="stage"></div>'))
+    page = on(home, mode="dark")
+    page.wait_for_timeout(100)
+    assert sum(px == (255, 255, 255) for px in pixels(shot(page).crop(STAGE))) > 30000
+    page.stop()
+
+
+def test_a_loop_beat_repeats_until_left(home):
+    body = one("const r = d3.select(stage).append('rect').attr('width', 50).attr('height', 50).node(); beat('A', t => t.to(r, { x: 500, duration: 0.3, ease: 'none' })); beat('B');")
+    built_page(home, body.replace('data-beat="A"', 'data-beat="A" data-loop'))
+    page = on(home)
+    page.evaluate("bite.go(0)")
+    page.wait_for_timeout(700)
+    xs = []
+    for _ in range(12):
+        xs.append(page.evaluate("gsap.getProperty('rect', 'x')"))
+        page.wait_for_timeout(70)
+    assert any(b < a for a, b in zip(xs, xs[1:])) and any(b > a for a, b in zip(xs, xs[1:]))
+    page.evaluate("bite.go(1)")
+    page.wait_for_timeout(50)
+    assert {page.evaluate("gsap.getProperty('rect', 'x')") for _ in range(5)} == {500}
+    page.stop()
+
+
+def test_holding_a_key_never_breaks_the_page(softmax_page):
+    page = softmax_page
+    for i in range(130):
+        page.keyboard.press("ArrowRight" if i % 2 else "r")
+    assert page.evaluate("bite.error") is None
+    assert page.evaluate("location.hash") == "#softmax/normalize"
+
+
+def test_code_block_keeps_its_attributes(home):
+    page = built_page(home, "<section data-concept='A'><pre id='mine' class='x' style='font-size:9px' data-lang='python'>\na = 1\n</pre><figcaption data-beat='x'>a</figcaption></section>")
+    assert "<pre id='mine' class='code x' style='font-size:9px' data-lang='python'>" in page
+
+
 CAP = "<figcaption data-beat='x'>a</figcaption>"
 TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\n%s</script>"
 
@@ -374,6 +489,15 @@ TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\
     (one("beat('A', t => t.to('.stage', { opacity: 0.9 })); beat('B', t => t.to('.stage', { opacity: 0.5 }, '-=0.5'));"), "starts before the beat"),
     ("<section data-concept='A'>" + CAP + "\n<script>\nbite.scene(() => {\n  foo.bar();\n});\n</script></section>", "bite.html:4: Can't find variable: foo"),
     ("<section data-concept='A'>" + CAP + CAP + "</section>", "share the link name"),
+    ("<section data-concept='A'>" + CAP + "</section>\n<section data-concept='B'>" + CAP + "\n<script>bite.scene(() => {\n  foo.bar();\n});</script></section>", "bite.html:4: Can't find variable: foo"),
+    (one("beat('A'); beat('B');").replace('data-beat="A"', 'data-beat="A" data-loop'), "loops and nothing in it moves"),
+    (LIST + "\n<section data-concept='A'><p style='color: #123456'>a</p>" + CAP + "</section>", "bite.html:2: the color #123456 is outside"),
+    (LIST + one("new THREE.Color(0xff00ff); beat('A'); beat('B');"), "the color 0xff00ff is outside"),
+    (LIST + LIST.replace("score", "other").replace("washy", "washz") + "<section data-concept='A'>" + CAP + "</section>", "a second color list"),
+    (LIST.replace("#8ab4f0", "#222222") + "<section data-concept='A'>" + CAP + "</section>", "hard to see in dark mode"),
+    (LIST.replace("--score", "--grid") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
+    (LIST.replace("#3f5f9e", "blue") + "<section data-concept='A'>" + CAP + "</section>", "a color is `--name"),
+    ("<section data-concept='A'><figcaption data-beat='x'>$\\textcolor{nope}{x}$</figcaption></section>", "no color named"),
     ("<section data-concept='A'><figcaption data-beat='x'>$$" + "a + " * 80 + "b$$</figcaption></section>", "too long for its box"),
     ("<section data-concept='A'><pre data-lang='python'>\n" + "x = 1\n" * 60 + "</pre>" + CAP + "</section>", "too big for the stage"),
     ("<section data-concept='A'><figcaption data-beat='x'>\\(x^2\\)</figcaption></section>", "unrendered math"),

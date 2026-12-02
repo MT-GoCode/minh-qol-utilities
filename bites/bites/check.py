@@ -41,8 +41,10 @@ def check(index: Path, offset: int) -> dict[str, bytes]:
             page.wait_for_function("window.bite && (bite.ready || bite.error)")
             ids = page.evaluate("bite.beats.map(b => b.id)")
             for i, beat in enumerate([] if errors else ids):
-                page.evaluate("i => bite.go(i, { instant: true })", i)
+                page.evaluate("i => { try { bite.go(i, { instant: true }) } catch (e) { reportError(e) } }", i)
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                if errors:
+                    break
                 shots[beat] = page.screenshot()
         except Error as e:
             errors.append(e.message)

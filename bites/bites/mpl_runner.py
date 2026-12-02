@@ -1,4 +1,4 @@
-"""Runs one text/mpl block in its own process. Code on stdin, JSON on stdout."""
+"""Runs one text/mpl block in its own process. Palette JSON in argv, code on stdin, JSON on stdout."""
 import contextlib
 import io
 import json
@@ -12,6 +12,10 @@ matplotlib.use("svg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
+from .colors import HARNESS  # noqa: E402
+
+C = json.loads(sys.argv[1])
+CYCLE = [v for n, v in C.items() if n not in HARNESS and not n.startswith("wash")] or [C["ink"]]
 plt.rcParams.update({
     "svg.hashsalt": "bites",
     "font.family": ["cmr10", "DejaVu Serif"],  # cmr10 covers ASCII only
@@ -20,12 +24,15 @@ plt.rcParams.update({
     "font.size": 13,
     "axes.spines.top": False,
     "axes.spines.right": False,
-    "axes.edgecolor": "#4a4843",
-    "axes.labelcolor": "#1f1e1d",
-    "xtick.color": "#4a4843",
-    "ytick.color": "#4a4843",
-    "text.color": "#1f1e1d",
+    "axes.prop_cycle": plt.cycler(color=CYCLE),
+    **dict.fromkeys(["axes.edgecolor", "axes.labelcolor", "xtick.color", "ytick.color", "text.color", "hatch.color",
+                     "patch.edgecolor", "boxplot.boxprops.color",
+                     "boxplot.whiskerprops.color", "boxplot.capprops.color", "boxplot.flierprops.markeredgecolor"], C["ink"]),
+    **dict.fromkeys(["grid.color", "legend.edgecolor"], C["grid"]),
+    **dict.fromkeys(["figure.facecolor", "axes.facecolor", "legend.facecolor"], C["bg"]),
+    **dict.fromkeys(["axes3d.xaxis.panecolor", "axes3d.yaxis.panecolor", "axes3d.zaxis.panecolor"], C["bg"]),
 })
+np.random.seed(0)  # a block runs once per mode and must draw the same data
 
 warnings.filterwarnings("error", message="Glyph")  # a missing glyph draws as an empty box
 frames: list[list] = []
@@ -47,7 +54,7 @@ fig, ax = plt.subplots(figsize=(8, 4.5))
 code = sys.stdin.read()
 try:
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries only the result
-        exec(compile(code, "<mpl>", "exec"), {"np": np, "plt": plt, "fig": fig, "ax": ax, "beat": beat})
+        exec(compile(code, "<mpl>", "exec"), {"np": np, "plt": plt, "fig": fig, "ax": ax, "beat": beat, **C})
     frames = frames or [[None, _svg()]]
 except Exception as e:
     line = e.lineno if isinstance(e, SyntaxError) else next((f.lineno for f in reversed(traceback.extract_tb(e.__traceback__)) if f.filename == "<mpl>"), 1)

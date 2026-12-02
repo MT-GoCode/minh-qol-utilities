@@ -15,11 +15,11 @@ from . import BiteError
 
 MARK = re.compile(r"⟦([^⟦⟧]*?)⟧")
 NAME = re.compile(r"([a-z][a-z0-9-]*):(.*)", re.S)
-STYLE = "default"
+STYLES = {"pre.code": "default", ":root.dark pre.code": "github-dark"}
 
 
 def css() -> str:
-    return HtmlFormatter(style=STYLE).get_style_defs("pre.code")
+    return "\n".join(HtmlFormatter(style=s, nobackground=True).get_style_defs(where) for where, s in STYLES.items())
 
 
 def _class(ttype) -> str:
@@ -74,4 +74,4 @@ def highlight(lang: str, raw: str, first_line: int) -> str:
     assert offset == len(code), "Pygments changed the code text; mark offsets would be wrong"
     lines.append("".join(cur))
     body = "".join(f'<span class="line">{l or " "}</span>' for l in lines)
-    return f'<pre class="code" data-lang="{lang}">{body}</pre>'
+    return body

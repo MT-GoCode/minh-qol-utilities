@@ -1,9 +1,9 @@
-html { height: 100%; overflow: hidden; background: #faf9f5; }
+html { height: 100%; overflow: hidden; background: var(--bg); }
 body {
   position: absolute; left: 50%; top: 50%; width: 1280px; height: 800px; margin: 0;
-  transform: translate(-50%, -50%) scale(var(--k, 1));
+  transform: translate(-50%, -50%) scale(var(--bite-scale, 1));
   display: flex; flex-direction: column;
-  background: #faf9f5; color: #1f1e1d;
+  color: var(--ink);
   font: 21px/1.55 'Source Serif 4', Georgia, serif;
   -webkit-font-smoothing: antialiased;
 }
@@ -17,11 +17,15 @@ body > section.on { display: flex; }
 }
 .bite-stage-area > * { max-height: 100%; max-width: 100%; min-width: 0; }
 .stage { flex: 1 1 0; align-self: stretch; position: relative; }
+/* Shapes and text in an svg are black by default. */
+svg.stage { color: var(--ink); fill: var(--ink); }
 svg.stage, .stage > svg { width: 100%; height: 100%; display: block; overflow: visible; }
 .stage > canvas { display: block; }
 
 .bite-frames, .bite-figure { display: grid; grid-template: 100% / 100%; }
-.bite-frames > *, .bite-figure > * { grid-area: 1 / 1; min-height: 0; }
+.bite-frames > * { grid-area: 1 / 1; min-height: 0; }
+.mode-light, .mode-dark { height: 100%; min-height: 0; }
+:root:not(.dark) .mode-dark, :root.dark .mode-light { display: none; }
 .bite-frames svg, .bite-figure svg { width: 100%; height: 100%; display: block; }
 
 /* A fixed height keeps the stage the same size on every beat. Four lines of caption fit. */
@@ -31,11 +35,11 @@ figcaption.on { display: block; }
 
 pre.code {
   flex: 0 1 auto; overflow: auto; margin: 0;
-  padding: 1em 1.2em; border-radius: 8px; background: #f2f0e8;
-  font: 15px/1.6 'JetBrains Mono', ui-monospace, monospace; color: #1f1e1d;
+  padding: 1em 1.2em;
+  font: 15px/1.6 'JetBrains Mono', ui-monospace, monospace;
 }
 pre.code .line { display: block; padding: 0 .4em; margin: 0 -.4em; border-radius: 3px; }
-pre.code .mark { background: rgba(217, 119, 87, .2); border-radius: 3px; }
+pre.code .mark { border-radius: 3px; }
 
 .katex { font-size: 1.05em; }
 .bite-svg-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; pointer-events: none; }
@@ -44,34 +48,35 @@ pre.code .mark { background: rgba(217, 119, 87, .2); border-radius: 3px; }
 
 .bite-bar {
   flex: 0 0 44px; display: flex; align-items: center; justify-content: center; gap: 6px;
-  border-top: 1px solid #e8e5da; font: 14px 'Inter', system-ui, sans-serif; color: #6b6963;
+  border-top: 1px solid var(--grid); font: 14px 'Inter', system-ui, sans-serif; position: relative;
 }
 .bite-bar button {
   font: inherit; color: inherit; background: none; border: 0; border-radius: 6px;
   padding: 4px 12px; cursor: pointer;
 }
-.bite-bar button:hover { background: #efece3; color: #1f1e1d; }
+.bite-bar button:hover, .bite-jump-beat:hover { outline: 1px solid var(--grid); }
 .bite-prev, .bite-next, .bite-replay { font-size: 18px !important; line-height: 1; }
+.bite-moon { position: absolute; right: 16px; font-size: 16px !important; opacity: .4; }
+:root.dark .bite-moon { opacity: 1; }
 .bite-title { min-width: 18em; }
 .bite-title span { margin-left: .6em; opacity: .55; }
 
 .bite-jump {
   display: none; position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
   max-height: 480px; overflow: auto; min-width: 22em; padding: 8px;
-  background: #fffefb; border: 1px solid #e8e5da; border-radius: 10px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, .08); font: 14px 'Inter', system-ui, sans-serif;
+  background: var(--bg); border: 1px solid var(--grid); border-radius: 10px;
+  font: 14px 'Inter', system-ui, sans-serif;
 }
 .bite-jump.on { display: block; }
-.bite-jump-concept { padding: 8px 10px 2px; font-weight: 600; color: #1f1e1d; }
+.bite-jump-concept { padding: 8px 10px 2px; font-weight: 600; }
 .bite-jump-beat {
-  display: block; width: 100%; text-align: left; font: inherit; color: #4a4843;
+  display: block; width: 100%; text-align: left; font: inherit; color: inherit;
   background: none; border: 0; border-radius: 6px; padding: 4px 10px 4px 22px; cursor: pointer;
 }
-.bite-jump-beat:hover { background: #efece3; }
 
 .bite-toast {
   position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
-  padding: 6px 14px; border-radius: 8px; background: #1f1e1d; color: #faf9f5;
+  padding: 6px 14px; border-radius: 8px; background: var(--ink); color: var(--bg);
   font: 13px 'Inter', system-ui, sans-serif;
 }
 .bite-error {

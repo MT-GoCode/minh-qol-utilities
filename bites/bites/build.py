@@ -11,20 +11,20 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import RUNTIME, BiteError, code, tikz
+from . import RUNTIME, BiteError, code, colors, tikz
 from .check import check, grid
 
 # A block these patterns miss stays raw in the page, and the runtime fails on it.
 BLOCK = re.compile(r"""<script\b[^>]*\btype=["']?text/(tikz|mpl)\b[^>]*>(.*?)</script>"""
-                   r"""|<pre\b[^>]*\bdata-lang=["']?([^"'\s>]+)[^>]*>(.*?)</pre>""", re.S)
+                   r"""|(<pre\b[^>]*\bdata-lang=["']?([^"'\s>]+)[^>]*>)(.*?)</pre>""", re.S)
 TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 META = re.compile(r"""<meta\b[^>]*\bname=["']?tags\b[^>]*>""")
 CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
 COMPILERS = {"tikz": Path(tikz.__file__), "mpl": Path(__file__).with_name("mpl_runner.py")}
 
 
-def _mpl(block: str, first_line: int) -> list[tuple[str | None, str]]:
-    run = subprocess.run([sys.executable, "-P", "-m", "bites.mpl_runner"], input=textwrap.dedent(block),
+def _mpl(block: str, first_line: int, palette: dict[str, str]) -> list[tuple[str | None, str]]:
+    run = subprocess.run([sys.executable, "-P", "-m", "bites.mpl_runner", json.dumps(palette)], input=textwrap.dedent(block),
                          capture_output=True, text=True)
     out = json.loads(run.stdout) if run.stdout.strip() else {"error": run.stderr.strip(), "line": 1}
     if "error" in out:
@@ -43,11 +43,14 @@ def _svg(svg: str, prefix: str) -> str:
     return re.sub(r"(url\(#)", rf"\g<1>{prefix}-", svg).replace("\n", " ")
 
 
-def _frames_html(frames: list, key: str) -> str:
-    svgs = [_svg(s, f"f{key[:10]}-{k}") for k, (_, s) in enumerate(frames)]
-    if frames[0][0] is None:
-        return f'<div class="stage bite-figure">{svgs[0]}</div>'
-    inner = "".join(f'<div data-beat="{html.escape(n)}">{s}</div>' for (n, _), s in zip(frames, svgs))
+def _frames_html(frames: dict[str, list], key: str) -> str:
+    """frames[mode] is the block's [beat name, svg] list. The page shows the svg of its mode."""
+    names = [n for n, _ in frames["light"]]
+    both = ["".join(f'<div class="mode-{mode}">{_svg(frames[mode][k][1], f"f{key[:10]}-{mode}-{k}")}</div>'
+                    for mode in colors.MODES) for k in range(len(names))]
+    if names[0] is None:
+        return f'<div class="stage bite-figure">{both[0]}</div>'
+    inner = "".join(f'<div data-beat="{html.escape(n)}">{s}</div>' for n, s in zip(names, both))
     return f'<div class="stage bite-frames">{inner}</div>'
 
 
@@ -57,9 +60,27 @@ def _replace(path: Path, text: str) -> None:
     os.replace(part, path)
 
 
+def _pre(tag: str, lang: str, raw: str, first_line: int) -> str:
+    tag = re.sub(r"""\bclass=(["'])""", r"class=\1code ", tag) if "class=" in tag else tag.replace("<pre", '<pre class="code"', 1)
+    return f"{tag}{code.highlight(lang, raw, first_line)}</pre>"
+
+
+def _sun() -> str:
+    """Latitude and longitude of the time zone's city, from macOS's own time zone table."""
+    zone = os.path.realpath("/etc/localtime").split("/zoneinfo/")[1]
+    row = next((l.split("\t") for l in Path("/usr/share/zoneinfo/zone.tab").read_text().splitlines()
+                if l.split("\t")[2:3] == [zone]), None)
+    if not row:
+        raise BiteError(f"the time zone {zone} has no city in zone.tab, so day and night are unknown")
+    def degrees(s: str) -> float:  # +DDMM, +DDDMM, +DDMMSS or +DDDMMSS
+        d = len(s) - 1 - (2 if len(s) in (5, 6) else 4)
+        return (1 if s[0] == "+" else -1) * (int(s[1:1 + d]) + int(s[1 + d:3 + d]) / 60 + int(s[3 + d:] or 0) / 3600)
+    return ",".join(str(degrees(s)) for s in re.findall(r"[+-]\d+", row[1]))
+
+
 def build(bite: Path) -> str:
     t0 = time.time()
-    src = (bite / "bite.html").read_text()
+    palette, src = colors.parse((bite / "bite.html").read_text())
     title = TITLE.search(src)
     if not title:
         raise BiteError("bite.html: needs a <title>")
@@ -76,15 +97,16 @@ def build(bite: Path) -> str:
     jobs = {}
     for m in blocks:
         if m.group(1):
-            salt = COMPILERS[m.group(1)].read_bytes()
-            key = hashlib.sha256(salt + m.group(1).encode() + m.group(2).encode()).hexdigest()
+            salt = COMPILERS[m.group(1)].read_bytes() + (RUNTIME.parent / "uv.lock").read_bytes()
+            key = hashlib.sha256(salt + json.dumps([palette, m.group(1), m.group(2)]).encode()).hexdigest()
             jobs[m.start()] = (m.group(1), m.group(2), src.count("\n", 0, m.start(2)) + 1, key)
     fresh = {k: j for k, j in jobs.items() if not (cache / f"{j[3]}.json").exists()}
-    with ThreadPoolExecutor(max_workers=max(1, len(fresh))) as pool:
-        futures = {k: pool.submit(tikz.compile_tikz if kind == "tikz" else _mpl, body, line)
-                   for k, (kind, body, line, key) in fresh.items()}
-        for k, f in futures.items():
-            _replace(cache / f"{jobs[k][3]}.json", json.dumps(f.result()))
+    with ThreadPoolExecutor(max_workers=max(1, 2 * len(fresh))) as pool:
+        futures = {(k, mode): pool.submit(tikz.compile_tikz if kind == "tikz" else _mpl, body, line, palette[mode])
+                   for k, (kind, body, line, key) in fresh.items() for mode in colors.MODES}
+        for k in fresh:
+            frames = {mode: futures[k, mode].result() for mode in colors.MODES}
+            _replace(cache / f"{jobs[k][3]}.json", json.dumps(frames))
     used = {f"{j[3]}.json" for j in jobs.values()}
     for stale in cache.glob("*.json"):
         if stale.name not in used:
@@ -97,7 +119,7 @@ def build(bite: Path) -> str:
             key = jobs[m.start()][3]
             parts.append(_frames_html(json.loads((cache / f"{key}.json").read_text()), key))
         else:
-            parts.append(code.highlight(m.group(3), m.group(4), src.count("\n", 0, m.start(4)) + 1))
+            parts.append(_pre(m.group(3), m.group(4), m.group(5), src.count("\n", 0, m.start(5)) + 1))
         parts.append("\n" * m.group().count("\n"))  # keeps every later line at its bite.html line
         pos = m.end()
     parts.append(src[pos:])
@@ -107,6 +129,8 @@ def build(bite: Path) -> str:
 
     fill = {
         "head": title.group(),
+        "sun": _sun(),
+        "palette_css": colors.css(palette),
         "vendor_css": (RUNTIME / "vendor/vendor.css").read_text(),
         "bite_css": (RUNTIME / "bite.css").read_text(),
         "code_css": code.css(),

@@ -8,10 +8,21 @@
 
   const bite = window.bite = { ready: false, error: null, beats: [] };
 
-  window.addEventListener('error', e => {
-    bite.error = String(e.message);
+  // Day or night where the page was built, unless ?mode= says otherwise.
+  const asked = new URLSearchParams(location.search).get('mode');
+  const dark = asked ? asked === 'dark' : SunCalc.getPosition(new Date(), ...document.documentElement.dataset.sun.split(',').map(Number)).altitude < 0;
+  document.documentElement.classList.toggle('dark', dark);
+  // A reload recolors everything, canvases included.
+  const switchMode = () => location.replace(`?mode=${dark ? 'light' : 'dark'}${location.hash}`);
+
+  bite.color = name => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim() || fail(`no color named "${name}"`);
+
+  const showError = msg => {
+    if (bite.error) return;
+    bite.error = String(msg);
     document.body.prepend(el('div', 'bite-error', bite.error));
-  });
+  };
+  window.addEventListener('error', e => showError(e.message));
 
   bite.scene = fn => {
     const section = document.currentScript && document.currentScript.closest('section');
@@ -20,9 +31,17 @@
     scenes.set(section, fn);
   };
 
+  // \textcolor{name}{...} takes a name from the color list.
+  const TEX = {
+    throwOnError: true,
+    macros: { '\\textcolor': '\\htmlStyle{color: var(--#1)}{#2}' },
+    trust: c => c.command === '\\htmlStyle',
+    strict: code => (code === 'htmlExtension' ? 'ignore' : 'warn'),
+  };
   const renderTex = (src, display) => {
     const span = el('span', 'bite-tex');
-    katex.render(src, span, { displayMode: display, throwOnError: true });
+    katex.render(src, span, { ...TEX, displayMode: display });
+    checkColors(span);
     return span;
   };
   bite.texEl = (src, { display = false } = {}) => renderTex(src, display);
@@ -67,7 +86,7 @@
   bite.toast = msg => {
     const t = el('div', 'bite-toast', msg);
     document.body.append(t);
-    gsap.fromTo(t, { autoAlpha: 0, y: 8 }, { autoAlpha: 1, y: 0, duration: 0.15, onComplete: () => gsap.to(t, { autoAlpha: 0, delay: 1.2, onComplete: () => t.remove() }) });
+    setTimeout(() => t.remove(), 1500);
   };
 
   const concepts = [];
@@ -119,7 +138,7 @@
       gsap.set(frames, { autoAlpha: 0 });
       frames.forEach((f, k) => {
         mark(f.dataset.beat);
-        tl.fromTo(f, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5 });
+        tl.set(f, { autoAlpha: 1 });
         if (k) tl.set(frames[k - 1], { autoAlpha: 0 });
       });
     } else {
@@ -132,7 +151,7 @@
     c.tl = tl;
   }
 
-  let cur = -1, playing = null, bar, jump;
+  let cur = -1, shown = null, playing = null, bar, jump;
 
   function go(i, { instant = false } = {}) {
     i = Math.max(0, Math.min(bite.beats.length - 1, i));
@@ -148,13 +167,17 @@
     const next = bite.beats[i + 1];
     const start = c.tl.labels[b.name];
     const end = next && next.concept === c ? c.tl.labels[next.name] - GAP / 2 : c.tl.duration();
+    const loop = b.caption.hasAttribute('data-loop');
+    if (loop && end - start < GAP) fail(`beat "${b.name}" loops and nothing in it moves`);
     if (playing) playing.kill();
     // false: run callbacks too, so an onUpdate redraw sees every seek.
     c.tl.pause().seek(start, false);
     if (instant) c.tl.seek(end, false);
-    else playing = c.tl.tweenFromTo(start, end);
+    else playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
     cur = i;
     bar.title.replaceChildren(`${c.name} · ${b.name} `, el('span', '', `${i + 1}/${bite.beats.length}`));
+    if (shown === b.id) return;  // WebKit allows 100 replaceState calls per 10 s
+    shown = b.id;
     history.replaceState(null, '', `#${b.id}`);
     if (window.webkit && window.webkit.messageHandlers.bite) window.webkit.messageHandlers.bite.postMessage(b.id);
   }
@@ -167,6 +190,7 @@
     const title = btn('bite-title', '', () => toggleJump());
     btn('bite-next', '›', () => go(cur + 1));
     btn('bite-replay', '↻', () => go(cur));
+    btn('bite-moon', '☾', switchMode);
     document.body.append(nav);
     jump = el('div', 'bite-jump');
     concepts.forEach(c => {
@@ -183,13 +207,13 @@
   const toggleJump = (show = !jump.classList.contains('on')) => jump.classList.toggle('on', show);
 
   function onKey(e) {
-    if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
     const act = {
       ArrowRight: () => go(cur + 1), ArrowDown: () => go(cur + 1), ' ': () => go(cur + 1), PageDown: () => go(cur + 1),
       ArrowLeft: () => go(cur - 1), ArrowUp: () => go(cur - 1), PageUp: () => go(cur - 1),
-      r: () => go(cur), g: () => toggleJump(), Escape: () => toggleJump(false),
+      r: () => go(cur), g: () => toggleJump(), d: switchMode, Escape: () => toggleJump(false),
       Home: () => go(0), End: () => go(bite.beats.length - 1),
-    }[e.key];
+    }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     if (act) { e.preventDefault(); act(); }
   }
 
@@ -203,8 +227,12 @@
     }
   }
 
+  function checkColors(root) {
+    root.querySelectorAll('.katex [style*="var(--"]').forEach(n => bite.color(/var\(--([^)]*)\)/.exec(n.getAttribute('style'))[1]));
+  }
+
   // Every bite is laid out at one fixed size and scaled to the window, so it always looks as checked.
-  const fit = () => document.body.style.setProperty('--k', Math.min(innerWidth / 1280, innerHeight / 800));
+  const fit = () => document.body.style.setProperty('--bite-scale', Math.min(innerWidth / 1280, innerHeight / 800));
 
   async function init() {
     fit();
@@ -214,10 +242,16 @@
     renderMathInElement(document.body, {
       delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
       ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option', 'svg'],
-      throwOnError: true,
+      ...TEX,
       errorCallback: (msg, err) => { throw err; },
     });
     checkMath(document.body);
+    checkColors(document.body);
+    // A mark named like a color takes that color. A hex with alpha, because GSAP cannot tween color-mix().
+    document.querySelectorAll('pre.code .mark').forEach(m => {
+      const own = getComputedStyle(document.documentElement).getPropertyValue(`--${m.dataset.mark}`).trim();
+      m.style.backgroundColor = `${own || bite.color('ink')}33`;
+    });
     const sections = [...document.querySelectorAll('body > section')];
     if (!sections.length) fail('a bite needs at least one <section data-concept="...">');
     if (document.querySelectorAll('section').length !== sections.length) fail('a <section> is inside another element (a missing </section>?)');
@@ -241,9 +275,18 @@
     };
     window.addEventListener('hashchange', () => go(fromHash()));
     await Promise.all([...document.fonts].map(f => f.load()));  // layout is measured before text is first shown
-    go(fromHash());
+    go(fromHash(), { instant: !!asked });
     bite.ready = true;
   }
+
+  // p5 draws black on white by default.
+  const create = p5.prototype.createCanvas;
+  p5.prototype.createCanvas = function (...args) {
+    const canvas = create.apply(this, args);
+    this.stroke(bite.color('ink'));
+    this.fill(bite.color('ink'));
+    return canvas;
+  };
 
   // p5 measures the pointer in screen pixels, and the page is scaled.
   const pointer = p5.prototype._updateNextMouseCoords;
@@ -254,5 +297,8 @@
     this._setProperty('mouseY', this.mouseY / k);
   };
 
-  document.addEventListener('DOMContentLoaded', () => init().catch(reportError));
+  document.addEventListener('DOMContentLoaded', () => init().catch(e => {
+    showError(e.message);
+    reportError(e);
+  }));
 })();

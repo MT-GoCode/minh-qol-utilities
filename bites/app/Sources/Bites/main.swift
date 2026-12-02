@@ -93,7 +93,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = true
-        NSApp.appearance = NSAppearance(named: .aqua)  // bites are paper-colored
         NSApp.mainMenu = makeMenu()
     }
 
