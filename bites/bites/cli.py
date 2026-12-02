@@ -22,10 +22,7 @@ def cmd_build(args) -> None:
     from .build import build  # imports Playwright and Pillow, which only a build needs
 
     bite = _bite(args.bite, "bite.html")
-    try:
-        status = build(bite, args.mode, args.orientation)
-    except BiteError as e:
-        sys.exit(f"bites: {e}")
+    status = build(bite, args.mode, args.orientation)
     grid = bite / ".build/grid.png"
     if args.show:
         from PIL import Image
@@ -49,29 +46,23 @@ def cmd_open(args) -> None:
     subprocess.run(["open", "-a", "Bites", target], check=True)
 
 
-def _published(do) -> None:
-    try:
-        print(do())
-    except BiteError as e:
-        sys.exit(f"bites: {e}")
-
-
 def cmd_publish(args) -> None:
-    _published(lambda: "\n".join(publish.publish(args.slugs)))
+    print("\n".join(publish.publish(args.slugs)))
 
 
 def cmd_unpublish(args) -> None:
     if bool(args.names) == args.all:
         sys.exit("bites: name what to unpublish, or use --all")
-    _published(lambda: publish.unpublish(args.names) or "unpublished")
+    publish.unpublish(args.names)
+    print("unpublished")
 
 
 def cmd_snapshot(args) -> None:
-    _published(lambda: publish.snapshot(args.name, args.slugs))
+    print(publish.snapshot(args.name, args.slugs))
 
 
 def cmd_link(args) -> None:
-    _published(lambda: publish.link(*args.bite.partition("#")[::2]))
+    print(publish.link(*args.bite.partition("#")[::2]))
 
 
 def cmd_ls(args) -> None:
@@ -119,4 +110,7 @@ def main() -> None:
     ls.add_argument("words", nargs="*", help="words that must all appear in slug, title or tags")
     ls.set_defaults(fn=cmd_ls)
     args = p.parse_args()
-    args.fn(args)
+    try:
+        args.fn(args)
+    except BiteError as e:
+        sys.exit(f"bites: {e}")

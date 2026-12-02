@@ -218,7 +218,7 @@
       playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
     }
     cur = i;
-    title.replaceChildren(`${c.name} · ${b.name} `, el('span', '', `${i + 1}/${bite.beats.length}`));
+    title.replaceChildren(el('span', '', `${c.name} · ${b.name}`), el('span', '', `${i + 1}/${bite.beats.length}`));
     if (shown === b.id) return;  // WebKit allows 100 replaceState calls per 10 s
     shown = b.id;
     history.replaceState(null, '', `${address({})}#${b.id}`);

@@ -21,6 +21,7 @@ SITE = Path(os.environ.get("BITES_SITE", DATA / "site"))
 DEADLINE = 600  # GitHub Pages gives up on a deployment after 10 minutes
 
 VENDOR = RUNTIME / "vendor"
+OWN = ("lib", "snapshots")  # the site's folders, beside one folder per bite
 
 
 def _git(*args: str) -> str:
@@ -83,6 +84,8 @@ def _lib(name: str) -> str:
 
 
 def _page(slug: str) -> dict:
+    if slug in OWN:
+        raise BiteError(f"the site keeps its own files in {slug}/. Give {slug}.bite another name")
     bare = _bare(slug)
     css, js, site = (_lib(n) for n in ("vendor.css", "vendor.js", "site.js"))
     version = _hash(bare + css + js + site)
@@ -110,7 +113,7 @@ def _save(entries: list[dict], message: str) -> None:
     _git("add", "-A")
     if _git("status", "--porcelain"):
         _git("commit", "-q", "-m", message)
-        _git("push", "-q", "origin", "HEAD:main")
+    _git("push", "-q", "origin", "HEAD:main")  # also a commit that an earlier run could not push
 
 
 def _fetch(path: str) -> str | None:
@@ -141,21 +144,23 @@ def publish(slugs: list[str]) -> list[str]:
         served = {e["slug"]: e["version"] for e in json.loads(_fetch("bites.json") or "[]")}
         return all(served.get(s) == e["version"] and f'data-version="{e["version"]}"' in (_fetch(f"{s}/") or "") for s, e in new.items())
     _wait(live)
-    return [link(s) for s in (slugs or mine)]
+    return [f"{URL}/{s}/" for s in (slugs or mine)]
 
 
 def unpublish(names: list[str]) -> None:
     """Takes bites and snapshots off the site. An empty list takes off everything."""
     _sync()
     entries = _entries()
-    known = {e["slug"] for e in entries}, {p.stem for p in (SITE / "snapshots").glob("*.html")}
-    names = names or sorted(known[0] | known[1])
+    slugs, snapshots = {e["slug"] for e in entries}, {p.stem for p in (SITE / "snapshots").glob("*.html")}
+    names = names or sorted(slugs | snapshots)
+    if missing := sorted(set(names) - slugs - snapshots):
+        raise BiteError(f"{' '.join(missing)} is not published")
     for name in names:
-        if name not in known[0] | known[1]:
-            raise BiteError(f"{name} is not published")
-        for path in (SITE / name, SITE / f"snapshots/{name}"):
-            shutil.rmtree(path, ignore_errors=True)
-        (SITE / f"snapshots/{name}.html").unlink(missing_ok=True)
+        if name in slugs:
+            shutil.rmtree(SITE / name)
+        if name in snapshots:
+            shutil.rmtree(SITE / "snapshots" / name)
+            (SITE / f"snapshots/{name}.html").unlink()
     _save([e for e in entries if e["slug"] not in names], f"unpublish {' '.join(names)}")
     _wait(lambda: not any(_fetch(f"{n}/") or _fetch(f"snapshots/{n}.html") for n in names))
 
@@ -181,11 +186,12 @@ def snapshot(name: str, slugs: list[str]) -> str:
     (out / name / "index.html").write_text(
         f'<!doctype html><meta charset="utf-8"><title>{html.escape(name)}</title><a href="../{name}.html" download></a><script>document.querySelector("a").click()</script>')
     _save(_entries(), f"snapshot {name}")
-    _wait(lambda: _hash(_fetch(f"snapshots/{name}.html") or "") == _hash(text) and _fetch(f"snapshots/{name}/"))
+    _wait(lambda: _fetch(f"snapshots/{name}.html") == text and _fetch(f"snapshots/{name}/"))
     return f"{URL}/snapshots/{name}/"
 
 
 def link(slug: str, beat: str = "") -> str:
+    _sync()
     entry = next((e for e in _entries() if e["slug"] == slug), None)
     if not entry:
         raise BiteError(f"{slug} is not published. Run bites publish {slug}")

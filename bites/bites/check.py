@@ -108,14 +108,14 @@ def _lost(beat: str, a: str, b: str, png_a: bytes, png_b: bytes) -> str | None:
                     f"or it is drawn by a clock or an unseeded random number")
 
 
-def grid(groups: list[tuple[str, list[bytes]]], status: str) -> Image.Image:
-    """One picture: the status, then a labeled grid of beats per group."""
+def grid(groups: list[tuple[str, str, list[bytes]]], status: str) -> Image.Image:
+    """One picture: the status, then per group its label and a grid of its beats. A group is (label, orientation, beats)."""
     font, rows, height, widest = ImageFont.load_default(size=18), [], STRIP, 0
-    for label, shots in groups:
+    for label, orientation, shots in groups:
         rows.append((height, label, None))
         height += STRIP
         tiles = [Image.open(io.BytesIO(s)).convert("RGB") for s in shots]
-        h = HEIGHT["portrait" if tiles[0].width < tiles[0].height else "landscape"]
+        h = HEIGHT[orientation]
         w = h * tiles[0].width // tiles[0].height
         cols = (WIDTH + GAP) // (w + GAP)
         for k, tile in enumerate(tiles):

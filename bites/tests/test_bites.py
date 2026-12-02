@@ -279,7 +279,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 %% beat: Two
   \begin{scope}[on background layer]\fill[red, fill opacity=0.5] (-3,-3) rectangle (4,4);\end{scope}
 \end{tikzpicture}</script><figcaption data-beat="One">a</figcaption><figcaption data-beat="Two">b</figcaption></section>""")
-    frames = re.findall(r'<div data-beat="[^"]*"><div class="view light landscape">.*?</div>', page, re.S)
+    frames = re.findall(r'<div data-beat="[^"]*"><div class="view light" data-for="landscape">.*?</div>', page, re.S)
     assert len(frames) == 2
     boxes = [re.search(r"viewBox='([^']+)'", f).group(1) for f in frames]
     assert boxes[0] == boxes[1]
@@ -290,7 +290,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 def test_two_tikz_blocks_do_not_share_ids(home):
     block = r"<section data-concept='C%d'><script type='text/tikz'>\begin{tikzpicture}\node{%s};\end{tikzpicture}</script><figcaption data-beat='B'>c</figcaption></section>"
     page = built_page(home, block % (1, "abc") + block % (2, r"\textsf{abc}") + block % (3, "abc"))  # 1 and 3 are the same picture
-    svgs = re.findall(r'<div class="view light landscape">(<svg.*?</svg>)', page, re.S)
+    svgs = re.findall(r'<div class="view light" data-for="landscape">(<svg.*?</svg>)', page, re.S)
     ids = [set(re.findall(r"""\bid=["']([^"']+)""", s)) for s in svgs]
     assert len(ids) == 3 and all(ids) and len(set.union(*ids)) == sum(map(len, ids))
     for s, own in zip(svgs, ids):
@@ -337,7 +337,7 @@ def test_mpl_draws_the_characters_it_is_given(home):
 def test_an_mpl_label_past_the_figure_edge_is_whole(home, browse):
     built_page(home, mpl("ax.set_xlabel('gggg', fontsize=90)"))
     page = browse()
-    bottom = page.evaluate("document.querySelector('.view.light.landscape svg').getBoundingClientRect().bottom")
+    bottom = page.evaluate("document.querySelector('.view.light[data-for=landscape] svg').getBoundingClientRect().bottom")
     below = np.asarray(shot(page))[int(bottom) + 2:750]
     assert (below < 100).all(axis=2).sum() > 2000  # the caption alone is a few dozen
 
@@ -919,6 +919,13 @@ def test_in_portrait_the_caption_is_under_the_stage_and_nothing_leaves_the_windo
     assert all(l >= 0 and r <= 450 and b <= 800.5 for l, t, r, b in boxes)
 
 
+def test_a_portrait_caption_holds_ten_lines_and_not_eleven(home):
+    lines = lambda n: html("<p>a</p>").replace("<figcaption", '<figcaption data-beat="A" data-for="landscape">a</figcaption><figcaption data-for="portrait"').replace(">a</figcaption></section>", ">" + "<br>".join("a" * n) + "</figcaption></section>")
+    built_page(home, lines(10))
+    write(home, lines(11))
+    assert "portrait: bite: the caption of \"A\" is too long" in refused(home)
+
+
 def test_a_resized_window_rebuilds_the_scene_at_the_same_beat(home, browse):
     example(home, "descent")
     page = browse("descent", mode="light")
@@ -953,7 +960,7 @@ TWO_VERSIONS = LIST + """<section data-concept="A"><svg class="stage" data-for="
 
 
 def test_an_element_for_one_orientation_is_only_in_that_one_and_the_window_decides(home, browse):
-    built_page(home, TWO_VERSIONS)
+    assert built_page(home, TWO_VERSIONS).count('class="view ') == 4  # a block for one orientation holds no picture of the other
     seen = """[box, ...[...document.querySelectorAll('figcaption')].map(n => n.textContent), [...document.querySelectorAll('section')].map(s => s.dataset.concept).join(''),
         document.querySelectorAll('.bite-figure').length, [...document.querySelectorAll('.view')].every(v => (v.dataset.for === 'portrait') === (innerWidth < innerHeight))]"""
     page = browse()
@@ -1011,13 +1018,19 @@ def test_touch_screens_have_no_arrows_and_every_screen_has_the_link_button(home,
 def test_the_link_button_copies_the_address_without_the_mode(home, browse):
     example(home, "softmax")
     page = browse("softmax", mode=None)
-    page.evaluate("navigator.clipboard.writeText = async s => { window.copied = s; }") if page.evaluate("!!navigator.clipboard") else pytest.fail("no clipboard")
     page.goto(page.url.split("#")[0] + "?mode=dark#softmax/normalize")
     page.wait_for_function("bite.ready")
     page.evaluate("navigator.clipboard.writeText = async s => { window.copied = s; }")
     page.click(".bite-link")
     page.wait_for_selector(".bite-toast")
     assert page.evaluate("copied").endswith("/softmax.bite/index.html#softmax/normalize")
+
+
+def test_the_beat_count_is_whole_in_a_narrow_window_with_a_mouse(home, browse):
+    built_page(home, html("<p>a</p>").replace('"C"', '"A concept with a name that is longer than the bar"'))
+    page = browse(size=(450, 800))
+    count, title, link = page.evaluate("['.bite-title :last-child', '.bite-title', '.bite-link'].map(n => { const b = document.querySelector(n).getBoundingClientRect(); return [b.left, b.right]; })")
+    assert page.inner_text(".bite-title :last-child") == "1/1" and count[0] < count[1] <= title[1] <= link[0]
 
 
 @pytest.mark.parametrize("flags, size, labels", [
@@ -1068,9 +1081,9 @@ def host(tmp_path, home):
     def run(*args):
         env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "BITES_SITE_REPO": str(repo), "BITES_SITE_URL": url, "BITES_SITE": str(tmp_path / "site"),
                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        return subprocess.run([CLI, *args], capture_output=True, text=True, env=env)
+        return subprocess.run([CLI, *args], capture_output=True, text=True, env=env, timeout=60)  # a local host is live at once
 
-    run.url, run.repo = url, repo
+    run.url, run.repo, run.site = url, repo, tmp_path / "site"
     yield run
     server.shutdown()
 
@@ -1096,6 +1109,8 @@ def test_publish_prints_live_links_and_updates_what_is_published(home, host, bro
     assert "Softmax splits" in page.inner_text("figcaption.on") and page.url.endswith("#softmax/normalize")
     assert host("link", "softmax#softmax/scores").stdout.strip() == f"{host.url}/softmax/#softmax/scores"
     assert "no beat" in host("link", "softmax#x/y").stderr
+    shutil.rmtree(host.site)  # as on a Mac that never published
+    assert host("link", "softmax").stdout.strip() == f"{host.url}/softmax/"
 
 
 def test_published_pages_share_one_library(home, host):
@@ -1114,11 +1129,14 @@ def test_the_sidebar_lists_newest_first_searches_loosely_and_opens_a_bite(home, 
     host("publish", "softmax", "sigmoid", "descent")
     page = tab(browse, f"{host.url}/softmax/")
     assert page.is_hidden(".bite-site")
+    lists = []
+    page.on("request", lambda r: "bites.json" in r.url and lists.append(r.url))
     page.click(".bite-burger")
     page.wait_for_selector(".bite-site nav button")
     assert "sigmoid" in page.inner_text(".bite-site nav button >> nth=0").lower() and page.locator(".bite-site nav button").count() == 3
-    page.fill(".bite-site input", "gradeint")  # a typo
+    page.type(".bite-site input", "gradeint")  # a typo
     page.wait_for_function("document.querySelectorAll('.bite-site nav button').length === 1")
+    assert len(lists) < 3  # one for the open list, and the page asks every 10 s if it is still current
     page.keyboard.press("ArrowRight")
     assert page.url.endswith("#softmax/scores")  # keys in the search field do not turn the page
     page.click(".bite-site nav button")
@@ -1159,6 +1177,27 @@ def test_a_snapshot_link_downloads_one_file_that_works_offline(home, host, brows
     page.click(".bite-site nav button >> text=Gradient")
     page.wait_for_function("window.bite && bite.ready && document.querySelector('canvas')")
     assert page.evaluate("bite.error") is None
+
+
+def test_no_name_can_take_the_sites_own_folders(home, host):
+    example(home, "softmax")
+    shutil.copytree(home / "softmax.bite", home / "lib.bite")
+    assert "own files" in host("publish", "lib").stderr
+    host("publish", "softmax")
+    host("snapshot", "lib", "softmax")
+    assert host("unpublish", "lib").returncode == 0
+    files = subprocess.run(["git", "--git-dir", host.repo, "ls-tree", "-r", "--name-only", "main"], capture_output=True, text=True).stdout.split()
+    assert [f for f in files if f.startswith("lib/vendor.")] and "softmax/index.html" in files and not [f for f in files if f.startswith("snapshots/")]
+
+
+def test_a_publish_that_could_not_push_is_finished_by_the_next_one(home, host):
+    example(home, "sigmoid")
+    hook = host.repo / "hooks/pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert "git push" in host("publish", "sigmoid").stderr
+    hook.unlink()
+    assert host("publish", "sigmoid").stdout.split() == [f"{host.url}/sigmoid/"]
 
 
 def test_publish_refuses_what_is_not_built_or_built_by_another_version(home, host):

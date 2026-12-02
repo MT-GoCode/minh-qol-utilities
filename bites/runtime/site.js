@@ -30,8 +30,9 @@ function open(slug) {
   location.assign(snapshot ? `?b=${slug}` : at(`${slug}/`));
 }
 
-async function show() {
-  const bites = await load(), words = search.value.trim();
+let bites = [];
+function show() {
+  const words = search.value.trim();
   const found = words ? new Fuse(bites, { keys: ['title', 'slug', 'tags'] }).search(words).map(r => r.item) : bites;
   nav.replaceChildren(...found.map(b => {
     const item = document.createElement('button');
@@ -41,7 +42,7 @@ async function show() {
     return item;
   }));
 }
-const toggle = hidden => { panel.hidden = hidden; if (!hidden) show(); };
+const toggle = async hidden => { panel.hidden = hidden; if (!hidden) { bites = await load(); show(); } };
 burger.addEventListener('click', () => toggle(!panel.hidden));
 search.addEventListener('input', show);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') toggle(true); });

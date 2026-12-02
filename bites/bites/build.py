@@ -19,7 +19,7 @@ BLOCK = re.compile(r"""<script\b[^>]*\btype=["']?text/(tikz|mpl)\b[^>]*>(.*?)</s
                    r"""|(<pre\b[^>]*\bdata-lang=["']?([^"'\s>]+)[^>]*>)(.*?)</pre>""", re.S)
 TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 META = re.compile(r"""<meta\b[^>]*\bname=["']?tags\b[^>]*>""")
-FOR = re.compile(r"""\bdata-for=["']?\w*["']?""")
+FOR = re.compile(r"""\bdata-for=["']?(\w*)["']?""")
 CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
 # A compiled block is good until its text, the colors, this package or a locked dependency changes.
 SALT = b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py"))) + (RUNTIME.parent / "uv.lock").read_bytes()
@@ -49,11 +49,13 @@ def _svg(svg: str, prefix: str) -> str:
 
 
 def _frames_html(frames: dict[str, list], prefix: str, tag: str) -> str:
-    """frames[view] is the block's [beat name, svg] list. The page shows the svg of its view."""
+    """frames[view] is the block's [beat name, svg] list. The page shows the svg of its view, and a block for one orientation holds only that one."""
+    only = FOR.search(tag)
     names = [n for n, _ in next(iter(frames.values()))]
     views = ["".join(f'<div class="view {mode}" data-for="{orientation}">{_svg(f[k][1], f"{prefix}-{mode}-{orientation}-{k}")}</div>'
-                     for (mode, orientation), f in ((v.split(), f) for v, f in frames.items())) for k in range(len(names))]
-    only = FOR.search(tag).group() if FOR.search(tag) else ""
+                     for (mode, orientation), f in ((v.split(), f) for v, f in frames.items()) if not only or only.group(1) == orientation)
+             for k in range(len(names))]
+    only = only.group() if only else ""
     if names[0] is None:
         return f'<div class="stage bite-figure" {only}>{views[0]}</div>'
     inner = "".join(f'<div data-beat="{html.escape(n)}">{s}</div>' for n, s in zip(names, views))
@@ -153,18 +155,18 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
     modes = colors.MODES if mode == "both" else [sun if mode == "sun" else mode]
     orientations = colors.ORIENTATIONS if orientation == "both" else [orientation]
     beats, grids = list(views[colors.VIEWS[0]]), []
+    names = {b: b.replace("/", " ") for b in beats}
     for view, shots in views.items():
         kept = out / "shots" / " ".join(view)
         kept.mkdir(parents=True, exist_ok=True)
         before = {p.stem: p.read_bytes() for p in kept.glob("*.png")}
-        names = {b: b.replace("/", " ") for b in beats}
         changed = [b for b in beats if before.get(names[b]) != shots[b]] or beats
         for old in kept.glob("*.png"):
             old.unlink()
         for b in beats:
             (kept / f"{names[b]}.png").write_bytes(shots[b])
         if view[0] in modes and view[1] in orientations:
-            grids.append((f"{view[1]}, {view[0]} | {len(changed)} of {len(beats)} beats shown", [shots[b] for b in changed]))
+            grids.append((f"{view[1]}, {view[0]} | {len(changed)} of {len(beats)} beats shown", view[1], [shots[b] for b in changed]))
     meta = {
         "title": html.unescape(title.group(1).strip()),
         "tags": [t.strip() for t in html.unescape(tags).split(",") if t.strip()],
@@ -172,6 +174,6 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
         "built": time.time(),
     }
     _replace(out / "meta.json", json.dumps(meta, indent=1))
-    status = (f"built bite://{bite.stem} | {len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached | {time.time() - t0:.1f}s")
+    status = f"built bite://{bite.stem} | {len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached | {time.time() - t0:.1f}s"
     grid(grids, status).save(out / "grid.png")
-    return "\n".join([status, *(label for label, _ in grids)])
+    return "\n".join([status, *(label for label, *_ in grids)])
