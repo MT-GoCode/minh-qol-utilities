@@ -35,7 +35,7 @@ def check(index: Path, offset: int) -> dict[str, bytes]:
         page = browser.new_page(viewport=VIEW)
         page.route("**/*", route)
         page.on("pageerror", lambda e: errors.append(located(e)))
-        page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        page.on("console", lambda m: m.type in ("error", "warning") and errors.append(m.text))
         try:
             page.goto(index.as_uri())
             page.wait_for_function("window.bite && (bite.ready || bite.error)")
@@ -44,8 +44,6 @@ def check(index: Path, offset: int) -> dict[str, bytes]:
                 page.evaluate("i => bite.go(i, { instant: true })", i)
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 shots[beat] = page.screenshot()
-            if not errors and (failed := page.evaluate("bite.error")):
-                errors.append(failed)
         except Error as e:
             errors.append(e.message)
         browser.close()

@@ -79,6 +79,7 @@
     const captions = [...section.querySelectorAll(':scope > figcaption')];
     if (!captions.length) fail(`concept "${name}" has no <figcaption data-beat="...">`);
     captions.forEach(c => c.dataset.beat || fail(`a caption in "${name}" has no data-beat`));
+    if ([name, ...captions.map(c => c.dataset.beat)].some(n => n.includes('$'))) fail(`a concept or beat name in "${name}" holds math, and names are plain text`);
     const area = el('div', 'bite-stage-area');
     const capBox = el('div', 'bite-captions');
     [...section.children].forEach(c => {
@@ -140,7 +141,10 @@
     c.captions.forEach(x => x.classList.toggle('on', x === b.caption));
     if (!c.tl) buildTimeline(c);
     const box = b.caption.parentElement;
-    if (box.scrollHeight > box.clientHeight) fail(`the caption of "${b.name}" is too long for its box`);
+    if (box.scrollHeight > box.clientHeight || box.scrollWidth > box.clientWidth) fail(`the caption of "${b.name}" is too long for its box`);
+    for (const pre of c.section.querySelectorAll('pre.code')) {
+      if (pre.scrollHeight > pre.clientHeight || pre.scrollWidth > pre.clientWidth) fail(`a code block in "${c.name}" is too big for the stage`);
+    }
     const next = bite.beats[i + 1];
     const start = c.tl.labels[b.name];
     const end = next && next.concept === c ? c.tl.labels[next.name] - GAP / 2 : c.tl.duration();
@@ -189,13 +193,13 @@
     if (act) { e.preventDefault(); act(); }
   }
 
-  // auto-render skips SVG text and leaves unbalanced math as plain text, so any '$' left is a defect.
+  // auto-render skips SVG text and leaves unbalanced math as plain text, so any delimiter left is a defect.
   function checkMath(root) {
     const prose = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode: n => n.parentElement.closest('pre, code, script, style, .katex') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
     for (let n; (n = prose.nextNode());) {
-      if (n.data.includes('$')) fail(`unrendered math near "${n.data.trim().slice(0, 60)}" (in an svg, use bite.tex)`);
+      if (/\$|\\[([]/.test(n.data)) fail(`unrendered math near "${n.data.trim().slice(0, 60)}" (in an svg, use bite.tex)`);
     }
   }
 

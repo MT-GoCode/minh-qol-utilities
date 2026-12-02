@@ -251,7 +251,11 @@ def test_clicks_and_jump_list_reach_the_right_beat(softmax_page):
     page.wait_for_selector(".bite-toast")
 
 
-def test_svg_labels_sit_on_their_points(softmax_page):
+@pytest.mark.parametrize("viewport", [(1280, 800), (640, 400)])
+def test_svg_labels_sit_on_their_points(softmax_page, viewport):
+    softmax_page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    softmax_page.reload()
+    softmax_page.wait_for_function("bite.ready")
     off = softmax_page.evaluate("""[...document.querySelectorAll('.bite-tex-abs')].map((t, i) => {
         const svg = document.querySelector('svg.stage'), bar = svg.querySelectorAll('rect')[i];
         const p = new DOMPoint(+bar.getAttribute('x') + bar.getAttribute('width') / 2, 375).matrixTransform(svg.getScreenCTM());
@@ -370,6 +374,13 @@ TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\
     (one("beat('A', t => t.to('.stage', { opacity: 0.9 })); beat('B', t => t.to('.stage', { opacity: 0.5 }, '-=0.5'));"), "starts before the beat"),
     ("<section data-concept='A'>" + CAP + "\n<script>\nbite.scene(() => {\n  foo.bar();\n});\n</script></section>", "bite.html:4: Can't find variable: foo"),
     ("<section data-concept='A'>" + CAP + CAP + "</section>", "share the link name"),
+    ("<section data-concept='A'><figcaption data-beat='x'>$$" + "a + " * 80 + "b$$</figcaption></section>", "too long for its box"),
+    ("<section data-concept='A'><pre data-lang='python'>\n" + "x = 1\n" * 60 + "</pre>" + CAP + "</section>", "too big for the stage"),
+    ("<section data-concept='A'><figcaption data-beat='x'>\\(x^2\\)</figcaption></section>", "unrendered math"),
+    ("<section data-concept='A'><figcaption data-beat='Step $k$'>a</figcaption></section>", "names are plain text"),
+    ("<section data-concept='A'><script type = 'text/tikz'>x</script>" + CAP + "</section>", "did not recognize this block"),
+    (one("beat('A', t => t.to('.nope', { opacity: 0 })); beat('B');"), "GSAP target"),
+    (one("console.error('boom'); beat('A'); beat('B');"), "boom"),
     ("<section data-concept='A'><p>a</p></section>", "has no <figcaption"),
     ("<section data-concept='A'>" + CAP + "<script>bite.scene(() => {}); bite.scene(() => {});</script></section>", "two bite.scene calls"),
     ("<section data-concept='A'>" + TIKZ % ("%% beat: x", "") + CAP + "<script>bite.scene(() => {});</script></section>", "both beat frames and a bite.scene"),
