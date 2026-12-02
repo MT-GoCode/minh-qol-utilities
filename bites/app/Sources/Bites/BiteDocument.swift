@@ -41,6 +41,7 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
     }
 
     private func load(beat: String?) {
+        self.beat = beat
         var index = URLComponents(url: fileURL!.appendingPathComponent("index.html"), resolvingAgainstBaseURL: false)!
         index.fragment = beat
         webView.loadFileURL(index.url!, allowingReadAccessTo: fileURL!)
@@ -61,6 +62,8 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
         }
         webView.window?.makeFirstResponder(webView)
     }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
 
     fileprivate func beatChanged(_ id: String) {
         beat = id

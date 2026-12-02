@@ -1,25 +1,31 @@
-"""Loads a built bite in headless WebKit, fails on any error, and screenshots every beat into one grid."""
+"""Loads a built bite in headless WebKit in both modes, fails on any error, and screenshots every beat.
+
+A thing drawn in a color that only one mode's background shows is lost in the other, whatever drew it.
+So everything visible in one mode must be visible at the same place in the other.
+"""
 import io
 import math
 import re
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 from playwright.sync_api import Error, sync_playwright
 
 from . import BiteError
+from .colors import HARNESS, MODES
 
 VIEW = {"width": 1280, "height": 800}  # the runtime's fixed page size (bite.css)
 COLS, TILE, GAP, STRIP = 3, (640, 400), 8, 32
+# Measured over every tool: antialiasing alone differs between the modes by at most 8 levels and 1 px.
+LEVELS, REACH = 8, 2
 
 
 def check(index: Path, offset: int) -> dict[str, bytes]:
-    """Beat id -> PNG of that beat at its end state. Page line n is bite.html line n - offset."""
+    """Beat id -> PNG of that beat at its end state, in the mode of the hour. Page line n is bite.html line n - offset."""
     errors: list[str] = []
-    shots: dict[str, bytes] = {}
 
     def route(r):
-        if r.request.url.startswith(("data:", "blob:")) or r.request.url == index.as_uri():
+        if r.request.url.startswith(("data:", "blob:")) or r.request.url.partition("?")[0] == index.as_uri():
             r.continue_()
         else:
             errors.append(f"loads {r.request.url}: a bite must be standalone")
@@ -36,22 +42,50 @@ def check(index: Path, offset: int) -> dict[str, bytes]:
         page.route("**/*", route)
         page.on("pageerror", lambda e: errors.append(located(e)))
         page.on("console", lambda m: m.type in ("error", "warning") and errors.append(m.text))
-        try:
-            page.goto(index.as_uri())
+
+        def visit(query: str) -> tuple[dict[str, bytes], dict[str, bytes]]:
+            """Every beat as seen, and every beat with images and native controls covered: their colors are their own."""
+            seen, drawn = {}, {}
+            page.goto(index.as_uri() + query)
             page.wait_for_function("window.bite && (bite.ready || bite.error)")
-            ids = page.evaluate("bite.beats.map(b => b.id)")
-            for i, beat in enumerate([] if errors else ids):
+            own = page.locator("img, image:not(.bite-frames *, .bite-figure *), input, select")
+            for i, beat in enumerate([] if errors else page.evaluate("bite.beats.map(b => b.id)")):
                 page.evaluate("i => { try { bite.go(i, { instant: true }) } catch (e) { reportError(e) } }", i)
                 page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 if errors:
                     break
-                shots[beat] = page.screenshot()
+                seen[beat] = drawn[beat] = page.screenshot()
+                if own.count():
+                    drawn[beat] = page.screenshot(mask=[own], mask_color="#808080")
+            return seen, drawn
+
+        try:
+            shots, here = visit("")
+            if not errors:
+                mode = page.evaluate("document.documentElement.classList.contains('dark') ? 'dark' : 'light'")
+                other = MODES[1 - MODES.index(mode)]
+                _, there = visit(f"?mode={other}")
+                errors += [lost for beat in there for a, b, x, y in ((mode, other, here, there), (other, mode, there, here))
+                           if (lost := _lost(beat, a, b, x[beat], y[beat]))]
         except Error as e:
             errors.append(e.message)
         browser.close()
     if errors:
         raise BiteError("page failed:\n  " + "\n  ".join(dict.fromkeys(errors)))
     return shots
+
+
+def _visible(png: bytes, mode: str) -> Image.Image:
+    img = Image.open(io.BytesIO(png)).convert("RGB")
+    r, g, b = ImageChops.difference(img, Image.new("RGB", img.size, HARNESS["bg"][MODES.index(mode)])).split()
+    return ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > LEVELS else 0)
+
+
+def _lost(beat: str, a: str, b: str, png_a: bytes, png_b: bytes) -> str | None:
+    near_b = _visible(png_b, b).filter(ImageFilter.MaxFilter(2 * REACH + 1))
+    box = ImageChops.subtract(_visible(png_a, a), near_b).getbbox()
+    return box and (f"{beat}: something drawn at x {box[0]} to {box[2]}, y {box[1]} to {box[3]} shows in {a} mode and not in "
+                    f"{b} mode. Draw it in a color of the list, ink or grid, and only from the timeline")
 
 
 def grid(shots: list[bytes], status: str) -> Image.Image:

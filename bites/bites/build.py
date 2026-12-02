@@ -80,6 +80,8 @@ def _sun(localtime: str) -> str:
 
 def build(bite: Path) -> str:
     t0 = time.time()
+    if not re.fullmatch(r"[a-z0-9-]+", bite.stem):
+        raise BiteError(f"'{bite.stem}' cannot be a bite:// link. A slug is lowercase letters, digits and dashes")
     palette, src = colors.parse((bite / "bite.html").read_text())
     title = TITLE.search(src)
     if not title:

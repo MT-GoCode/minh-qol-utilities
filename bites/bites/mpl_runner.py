@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import random
 import sys
 import traceback
 import warnings
@@ -32,7 +33,11 @@ plt.rcParams.update({
     **dict.fromkeys(["figure.facecolor", "axes.facecolor", "legend.facecolor"], C["bg"]),
     **dict.fromkeys(["axes3d.xaxis.panecolor", "axes3d.yaxis.panecolor", "axes3d.zaxis.panecolor"], C["bg"]),
 })
-np.random.seed(0)  # a block runs once per mode and must draw the same data
+# A block runs once per mode and must draw the same data.
+random.seed(0)
+np.random.seed(0)
+default_rng = np.random.default_rng
+np.random.default_rng = lambda seed=0: default_rng(seed)
 
 warnings.filterwarnings("error", message="Glyph")  # a missing glyph draws as an empty box
 frames: list[list] = []
@@ -57,7 +62,8 @@ try:
         exec(compile(code, "<mpl>", "exec"), {"np": np, "plt": plt, "fig": fig, "ax": ax, "beat": beat, **C})
     frames = frames or [[None, _svg()]]
 except Exception as e:
-    line = e.lineno if isinstance(e, SyntaxError) else next((f.lineno for f in reversed(traceback.extract_tb(e.__traceback__)) if f.filename == "<mpl>"), 1)
+    frame = next((f for f in reversed(traceback.extract_tb(e.__traceback__)) if f.filename == "<mpl>"), None)
+    line = e.lineno if isinstance(e, SyntaxError) else frame.lineno if frame else 1
     print(json.dumps({"error": f"{type(e).__name__}: {e}", "line": line}))
     sys.exit(1)
 print(json.dumps({"frames": frames}))

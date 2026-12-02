@@ -1,4 +1,5 @@
 """The colors of a bite: one light-dark list in bite.html plus the harness's own bg, ink and grid."""
+import builtins
 import keyword
 import re
 
@@ -6,13 +7,14 @@ from . import BiteError
 
 HARNESS = {"bg": ("#ffffff", "#000000"), "ink": ("#000000", "#ffffff"), "grid": ("#8c8c8c", "#737373")}
 MODES = ("light", "dark")
-RESERVED = {*HARNESS, "np", "plt", "fig", "ax", "beat", *keyword.kwlist}  # a name is also a Python variable
+RESERVED = {*HARNESS, "np", "plt", "fig", "ax", "beat", *keyword.kwlist, *dir(builtins)}  # a name is also a Python variable
 MIN_CONTRAST = 3  # WCAG 2.1, 1.4.11: graphics against what is next to them
 
 STYLE = re.compile(r"<style>.*?</style>", re.S)
 COLOR = re.compile(r"--([a-z]+)\s*:\s*light-dark\(\s*(#(?i:[0-9a-f]{6}))\s*,\s*(#(?i:[0-9a-f]{6}))\s*\)\s*;")
 # Prose and code blocks may hold "#123" or "0x7ffe12". Tags, styles and scripts may not.
-PROSE = re.compile(r"<pre\b.*?</pre>|(<(?:script|style)\b.*?</(?:script|style)>)|(?<=>)[^<]+", re.S)
+CODE = re.compile(r"(<pre\b[^>]*>)(.*?)(?=</pre>)", re.S)
+PROSE = re.compile(r"(<(?:script|style)\b.*?</(?:script|style)>)|(?<=>)[^<]+", re.S)
 USE = re.compile(r"var\(--([\w-]+)")
 LITERAL = re.compile(r"(?<![&\w])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b|\b0x[0-9a-f]{6}\b|(?<![.\w])(?:rgb|hsl)a?\(", re.I)
 
@@ -54,7 +56,9 @@ def parse(src: str) -> tuple[dict[str, dict[str, str]], str]:
                                     f"against {palette[mode]['bg']}, the minimum is {MIN_CONTRAST}")
         body = lists[0]
         src = src[:body.start()] + COLOR.sub(_blank, body.group()) + src[body.end():]
-    rest = PROSE.sub(lambda m: m.group(1) or re.sub(r"[^\n]", " ", m.group()), src)
+    spaces = lambda text: re.sub(r"[^\n]", " ", text)
+    rest = CODE.sub(lambda m: m.group(1) + spaces(m.group(2)), src)
+    rest = PROSE.sub(lambda m: m.group(1) or spaces(m.group()), rest)
     if m := re.search(r"light-dark\(", rest):
         fail(m.start(), "a color is `--name: light-dark(#rrggbb, #rrggbb);` with a name of lowercase letters")
     if m := LITERAL.search(rest):

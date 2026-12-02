@@ -441,6 +441,102 @@ def test_every_svg_draws_in_ink_by_default(home, stage):
         page.stop()
 
 
+# ---------------------------------------------------------------- every tool against every way a mode can break it
+
+def svg(js): return one(js + "; beat('A'); beat('B');")
+def div(js): return one(js + "; beat('A'); beat('B');", stage='<div class="stage"></div>')
+def html(markup): return f"<section data-concept='C'>{markup}<figcaption data-beat='A'>a</figcaption></section>"
+def p5(draw): return div("new p5(s => { s.setup = () => s.createCanvas(600, 400); s.draw = () => { s.clear(); %s }; }, stage)" % draw)
+def mpl(code): return html("<script type='text/mpl'>\n%s\n</script>" % code)
+def tikz(code): return html("<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\n</script>" % code)
+def three(js): return div("""const gl = new THREE.WebGLRenderer(); gl.setSize(600, 400); stage.append(gl.domElement);
+  const world = new THREE.Scene(), cam = new THREE.PerspectiveCamera(40, 1.5, 0.1, 100); cam.position.set(2, 2, 4); cam.lookAt(0, 0, 0);
+  %s; gl.setAnimationLoop(() => gl.render(world, cam))""" % js)
+def canvas(js): return div("const c = document.createElement('canvas'); c.width = 600; c.height = 400; stage.append(c); const g = c.getContext('2d'); " + js)
+
+
+# What each tool draws when nobody picks a color. All of it must show in both modes.
+DEFAULTS = {
+    "svg shapes and text": svg("const s = d3.select(stage); s.append('rect').attr('width', 200).attr('height', 99); s.append('text').attr('x', 300).attr('y', 200).text('label')"),
+    "svg in a div": div("d3.select(stage).append('svg').attr('viewBox', '0 0 640 400').append('circle').attr('cx', 300).attr('cy', 200).attr('r', 90)"),
+    "svg axis": svg("d3.select(stage).append('g').attr('transform', 'translate(60,200)').call(d3.axisBottom(d3.scaleLinear([0, 9], [0, 500])))"),
+    "html": html("<div class='stage'><p>text</p><table border='1'><tr><td>a</td></tr></table><hr><a href='x'>link</a><mark>m</mark><ul><li>x</li></ul></div>"),
+    "controls": html("<div><input type='range'><input type='checkbox' checked><select><option>a</option></select><button>b</button></div>"),
+    "p5": p5("s.rect(50, 50, 90, 90); s.line(200, 50, 400, 300); s.textSize(40); s.text('label', 300, 100); s.point(9, 9); s.noFill(); s.circle(450, 250, 90)"),
+    "three materials": three("""[new THREE.MeshBasicMaterial(), new THREE.MeshStandardMaterial(), new THREE.MeshLambertMaterial(), new THREE.MeshPhongMaterial()]
+      .forEach((m, i) => { const b = new THREE.Mesh(new THREE.BoxGeometry(.5, .5, .5), m); b.position.x = i - 1.5; world.add(b); }); world.add(new THREE.AmbientLight(undefined, 3))"""),
+    "three lines and helpers": three("""world.add(new THREE.GridHelper(4, 4), new THREE.AxesHelper(2), new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 1),
+      new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1, 0, 0), new THREE.Vector3(1, 1, 0)]), new THREE.LineBasicMaterial()))"""),
+    "three vertex colors": three("""const g = new THREE.PlaneGeometry(2, 2); const c = new THREE.Color(bite.color('score'));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: 4 }, () => [c.r, c.g, c.b]).flat(), 3)); world.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true })))"""),
+    "latex": html("<p>$\\textcolor{score}{\\sqrt{\\frac{a}{b}}} + \\overbrace{x}^{\\text{\\textcolor{score}{n}}} + \\widehat{xyz} + \\cancel{z} + \\begin{cases}1\\\\2\\end{cases} \\boxed{x} \\begin{array}{c|c}a&b\\\\\\hline c&d\\end{array}$</p>"),
+    "latex labels": svg("bite.tex(stage, '\\\\sqrt{x}', 300, 200)"),
+    "code": html("<pre data-lang='python'>\n# comment\nclass A(B):\n    '''doc'''\n    def f(self, x: int = 3): return f'{x!r}' if x else None  # ⟦score:mark⟧\n?? $ err\n</pre>"),
+    "mpl lines": mpl("ax.plot([0, 1], label='a'); ax.plot([1, 0], label='b'); ax.legend(); ax.grid(True); ax.axhline(.5); ax.set_title('t'); ax.set_xlabel('x'); ax.annotate('n', (.5, .5), (.2, .8), arrowprops=dict(arrowstyle='->'))"),
+    "mpl filled": mpl("ax.bar([0, 1], [1, 2], hatch='//'); ax.errorbar([0, 1], [2, 3], yerr=.2); ax.boxplot([[1, 2, 3, 9]], positions=[3]); ax.violinplot([[1, 2, 3]], positions=[5]); ax.stem([6, 7], [1, 2]); ax.fill_between([8, 9], [1, 2])"),
+    "mpl 3d": mpl("plt.close(fig); a = plt.figure().add_subplot(projection='3d'); a.plot([0, 1], [0, 1], [0, 1]); a.bar3d([.2], [.2], [0], .2, .2, .5)"),
+    "mpl images": mpl("im = ax.imshow(np.random.default_rng().random((4, 4))); plt.colorbar(im); ax.contour([[0, 1], [1, 2]])"),
+    "mpl face is never painted": mpl("ax.set_facecolor('white'); fig.set_facecolor('white'); ax.plot([0, 1])"),
+    "mpl random": mpl("import random\nax.scatter(np.random.rand(30), np.random.default_rng().random(30)); ax.text(random.random(), random.random(), 'x')"),
+    "tikz": tikz(r"\node[draw] (a) {text $x<y$ and <>}; \node[circle, draw, right=of a] (b) {$\frac12$}; \draw[->, thick] (a) -- (b); \fill (0,2) circle (.4); \draw[dashed] (3,2) rectangle (5,3); \draw[decorate, decoration=brace] (0,-1) -- (3,-1); \fill[pattern=north east lines] (6,0) rectangle (8,2); \draw[help lines] (0,-4) grid (3,-2);"),
+    "pgfplots": tikz(r"\begin{axis}[grid=both, minor tick num=1, legend entries={a,b}, xlabel=$x$, ylabel=$y$, title=t]\addplot {x^2}; \addplot {x}; \end{axis}"),
+    "pgfplots bars": tikz(r"\begin{axis}[ybar, nodes near coords]\addplot coordinates {(1,2)(2,3)}; \addplot coordinates {(1,1)(2,4)};\end{axis}"),
+    "mpl heatmap from bg": mpl("from matplotlib.colors import LinearSegmentedColormap\nax.imshow([[0, .5, 1]], cmap=LinearSegmentedColormap.from_list('m', [bg, score]))"),
+    "d3 heatmap from bg": svg("d3.select(stage).selectAll('rect').data([0, .5, 1]).join('rect').attr('x', (d, i) => 100 * i).attr('width', 100).attr('height', 100).attr('fill', d3.interpolateRgb(bite.color('bg'), bite.color('score')))"),
+    "random js": div("new p5(s => { s.setup = () => { s.createCanvas(600, 400); s.noLoop(); }; s.draw = () => { for (let i = 0; i < 40; i++) s.circle(s.random(600), 400 * s.noise(i), 9); }; }, stage); d3.select(stage).append('svg').selectAll('circle').data(d3.range(20)).join('circle').attr('r', 5).attr('cx', () => Math.random() * 200).attr('cy', 20)"),
+}
+
+# The same mistake in each tool: a color that only one mode's background shows. Each must fail the build.
+LOST = {
+    "svg black": svg("d3.select(stage).append('rect').attr('width', 200).attr('height', 99).attr('fill', 'black')"),
+    "svg white line": svg("d3.select(stage).append('line').attr('x2', 600).attr('y2', 300).attr('stroke', 'white')"),
+    "html black text": html("<p style='color:black'>text</p>"),
+    "html white box": html("<div style='background:white;width:99px;height:99px'></div>"),
+    "css background": "<style>body { background: white; }</style>" + html("<p>a</p>"),
+    "p5 white": p5("s.fill(255); s.noStroke(); s.rect(50, 50, 90, 90)"),
+    "p5 background": p5("s.background(255)"),
+    "canvas default": canvas("g.fillRect(9, 9, 99, 99)"),
+    "three white": three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ color: 'white' })))"),
+    "three background": three("world.background = new THREE.Color('black')"),
+    "mpl black": mpl("ax.plot([0, 1], color='k')"),
+    "mpl quiver": mpl("ax.axis('off'); ax.quiver([0, 1], [0, 1], [1, 1], [1, 0])"),
+    "mpl table": mpl("ax.axis('off'); ax.table([['a', 'b']], loc='center')"),
+    "mpl gray image": mpl("ax.imshow([[0, 1]], cmap='gray')"),
+    "tikz black": tikz(r"\draw[black] (0,0) -- (3,2);"),
+    "tikz white fill": tikz(r"\fill[white] (0,0) rectangle (3,2); \node {a};"),
+    "pgfplots black": tikz(r"\begin{axis}\addplot[color=black] {x};\end{axis}"),
+}
+
+
+@pytest.mark.parametrize("body", DEFAULTS.values(), ids=DEFAULTS)
+def test_every_default_shows_in_both_modes(home, body):
+    built_page(home, LIST + body)
+
+
+@pytest.mark.parametrize("body", LOST.values(), ids=LOST)
+def test_a_color_only_one_mode_shows_fails_the_build(home, body):
+    bite = home / "t.bite"
+    bite.mkdir()
+    (bite / "bite.html").write_text("<title>t</title>" + LIST + body)
+    r = bites(home, "build", "t")
+    assert r.returncode != 0 and "mode and not in" in r.stderr, r.stderr
+
+
+def test_stretchy_latex_takes_its_color(home):
+    built_page(home, LIST + html("<p>$\\textcolor{score}{\\sqrt{d}}$</p>"))
+    page = on(home, mode="dark")
+    fill, color = page.evaluate("(() => { const s = document.querySelector('.katex svg'); return [getComputedStyle(s).fill, getComputedStyle(s.parentElement).color] })()")
+    page.stop()
+    assert fill == color == "rgb(138, 180, 240)"
+
+
+def test_images_and_sliders_keep_their_own_colors(home):
+    white = io.BytesIO()
+    Image.new("RGB", (90, 90), "white").save(white, "PNG")
+    uri = "data:image/png;base64," + base64.b64encode(white.getvalue()).decode()
+    built_page(home, html(f"<img src='{uri}'><svg viewBox='0 0 100 100' width='100'><image href='{uri}' width='90' height='90'/></svg><input type='range'>"))
+
+
 def test_bytes_and_numbers_in_prose_are_not_colors(home):
     built_page(home, "<section data-concept='A'><figcaption data-beat='x'>Issue #123 is at 0x7ffe12.</figcaption></section>")
 
@@ -482,7 +578,7 @@ def test_a_loop_beat_repeats_until_left(home):
         page.wait_for_timeout(70)
     assert any(b < a for a, b in zip(xs, xs[1:])) and any(b > a for a, b in zip(xs, xs[1:]))
     page.keyboard.press("D")
-    page.wait_for_function("location.search && window.bite && bite.ready")
+    page.wait_for_function("location.search === '?mode=dark' && window.bite && bite.ready")
     xs = []
     for _ in range(12):
         xs.append(page.evaluate("gsap.getProperty('rect', 'x')"))
@@ -522,6 +618,9 @@ TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\
     (LIST + LIST.replace("score", "other").replace("washy", "washz") + "<section data-concept='A'>" + CAP + "</section>", "a second color list"),
     (LIST.replace("#8ab4f0", "#222222") + "<section data-concept='A'>" + CAP + "</section>", "hard to see in dark mode"),
     (LIST + "\n" + one("d3.select(stage).attr('fill', 'var(--scroe)'); beat('A'); beat('B');"), "bite.html:2: no color named 'scroe'"),
+    (LIST + "\n<section data-concept='A'><pre style='color:#f00' data-lang='python'>\na = '#123'\n</pre>" + CAP + "</section>", "bite.html:2: the color #f00"),
+    (LIST + "<section data-concept='A'><figcaption data-beat='x'>$\\color{score}{x}$</figcaption></section>", "useTextcolor"),
+    (LIST.replace("--score", "--sum") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
     (LIST.replace("--score", "--lambda") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
     (LIST.replace("--score", "--Score") + "<section data-concept='A'>" + CAP + "</section>", "a color is `--name"),
     (LIST.replace("--score", "--grid") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
@@ -542,6 +641,11 @@ TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\
     ("<section data-concept='A'><figcaption data-beat='x'>a</figcaption><section data-concept='B'><figcaption data-beat='y'>b</figcaption></section></section>", "inside another element"),
     ("<section data-concept='A'><script type='text/mpl'>\nwith beat('x'): pass\n</script><script type='text/mpl'>\nwith beat('x'): ax.plot([1])\n</script><figcaption data-beat='x'>a</figcaption></section>", "two blocks with beats"),
     ("<img src='pic.png'><section data-concept='A'><figcaption data-beat='x'>a</figcaption></section>", "must be standalone"),
+    (one("new p5(s => { s.setup = () => s.createCanvas(9, 9);\ns.draw = () => { nope(); }; }, stage); beat('A'); beat('B');", stage='<div class="stage"></div>'), "bite.html:2: Can't find variable: nope"),
+    (one("const gl = new THREE.WebGLRenderer();\ngl.setAnimationLoop(() => { nope(); }); beat('A'); beat('B');"), "bite.html:2: Can't find variable: nope"),
+    ("<section data-concept='A'><script type='text/mpl'>\nwith beat('y'): ax.plot([1])\n</script>" + CAP + "</section>", "do not match captions"),
+    ("<section data-concept='A'>" + TIKZ % ("%% beat: y", "") + CAP + "</section>", "do not match captions"),
+    ("<section data-concept='A'>" + TIKZ % ("%% beat: x", "") + CAP.replace("'x'", "'x' data-loop") + "</section>", "loops and nothing in it moves"),
     (one("bite.tex(d3.select(stage).append('g').node(), 'x', 0, 0); beat('A'); beat('B');"), "takes the <svg> itself"),
     ("<section data-concept='A'><script type='text/tikz'>\n\\begin{tikzpicture}\n\\node{a};\n\\end{tikzpicture}\n</script><figcaption data-beat='x'>a</figcaption></section>\n<script>\nlet y = 1;\nfoo( }\n</script>", "bite.html:8: Unexpected token"),
 ])
@@ -552,6 +656,14 @@ def test_bad_page_fails_build(home, body, expect):
     Image.new("RGB", (8, 8)).save(bite / "pic.png")
     r = bites(home, "build", "t")
     assert r.returncode != 0 and expect in r.stderr, r.stderr
+
+
+def test_a_slug_that_cannot_be_a_link_fails(home):
+    bite = home / "My_Bite.bite"
+    bite.mkdir()
+    (bite / "bite.html").write_text("<title>t</title>" + html("<p>a</p>"))
+    r = bites(home, "build", "My_Bite")
+    assert r.returncode != 0 and "cannot be a bite:// link" in r.stderr
 
 
 def test_print_in_mpl_is_harmless(home):

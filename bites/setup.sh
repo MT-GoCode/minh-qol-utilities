@@ -12,7 +12,7 @@ if ! ls "$DATA"/tinytex/TinyTeX/bin/*/tlmgr >/dev/null 2>&1; then
 fi
 TLMGR="$(ls "$DATA"/tinytex/TinyTeX/bin/*/tlmgr)"
 "$TLMGR" update --self
-"$TLMGR" install standalone pgf pgfplots dvisvgm xcolor amsmath amsfonts tools preview xkeyval latex-bin
+"$TLMGR" install standalone lm pgf pgfplots dvisvgm xcolor amsmath amsfonts tools preview xkeyval latex-bin
 
 # The bites command runs this checkout in its locked environment.
 uv sync --frozen --project "$HERE"

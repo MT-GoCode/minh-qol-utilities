@@ -18,12 +18,13 @@ BEGIN, END = r"\begin{tikzpicture}", r"\end{tikzpicture}"
 
 MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 \documentclass[tikz]{standalone}
-\usepackage{amsmath,amssymb,bm}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,bm}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.18}
-\usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,decorations.pathreplacing,shapes,3d}
+\usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,decorations.pathreplacing,patterns,shapes,3d}
 %COLORS%
-\tikzset{every picture/.append style={color=ink}}
+\tikzset{every picture/.append style={color=ink, pattern color=ink}, help lines/.append style={color=grid}}
 \pgfplotsset{every axis/.append style={grid style={draw=grid}, major grid style={draw=grid}, minor grid style={draw=grid},
   every tick/.append style={draw=ink}, legend style={fill=bg, draw=grid}}}
 \makeatletter
@@ -84,7 +85,8 @@ def compile_tikz(block: str, first_line: int, palette: dict[str, str]) -> list[t
 def _colors(palette: dict[str, str]) -> str:
     define = "\n".join(f"\\definecolor{{{n}}}{{HTML}}{{{v[1:].upper()}}}" for n, v in palette.items())
     cycle = [n for n in palette if n not in HARNESS and not n.startswith("wash")] or ["ink"]
-    return define + "\n\\pgfplotsset{cycle list={" + ",".join(f"{{{n}}}" for n in cycle) + "}}"
+    lines, bars = ",".join(f"{{color={n}}}" for n in cycle), ",".join(f"{{draw={n}, fill={n}}}" for n in cycle)
+    return f"{define}\n\\pgfplotsset{{cycle list={{{lines}}}, bar cycle list/.style={{/pgfplots/cycle list={{{bars}}}}}}}"
 
 
 def _latex_error(log: str, first_line: int) -> str:

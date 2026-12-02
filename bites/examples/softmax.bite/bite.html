@@ -35,7 +35,7 @@ def softmax(s):
     const x = d3.scaleBand().domain(d3.range(4)).range([60, 600]).padding(0.35);
     const y = d3.scaleLinear().domain([-1.2, 7.5]).range([340, 20]);
     const yp = d3.scaleLinear().domain([0, 0.7]).range([340, 20]);
-    const axis = svg.append('line').attr('x1', 40).attr('x2', 620).attr('y1', y(0)).attr('y2', y(0)).attr('stroke', 'var(--ink)');
+    const axis = svg.append('line').attr('x1', 40).attr('x2', 620).attr('y1', y(0)).attr('y2', y(0)).attr('stroke', bite.color('ink'));
     const bar = (v, s = y) => ({ y: s(Math.max(0, v)), height: Math.abs(s(v) - s(0)) });
     const bars = svg.selectAll('rect').data(scores).join('rect')
       .attr('x', (_, i) => x(i)).attr('width', x.bandwidth()).attr('fill', bite.color('score'))

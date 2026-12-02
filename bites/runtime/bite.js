@@ -6,6 +6,8 @@
   const el = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
   const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+  Math.random = d3.randomLcg(0);  // a bite draws the same in both modes and on every replay
+
   const bite = window.bite = { ready: false, error: null, beats: [] };
 
   // Day or night where the page was built, unless ?mode= says otherwise.
@@ -34,7 +36,11 @@
   // \textcolor{name}{...} takes a name from the color list.
   const TEX = {
     throwOnError: true,
-    macros: { '\\textcolor': '\\htmlStyle{color: var(--#1)}{#2}' },
+    macros: {
+      '\\textcolor': '\\htmlStyle{color: var(--#1)}{#2}',
+      // KaTeX's own would take a list name as a css color and drop it.
+      ...Object.fromEntries(['\\color', '\\colorbox', '\\fcolorbox'].map(c => [c, '\\useTextcolor'])),
+    },
     trust: c => c.command === '\\htmlStyle',
     strict: code => (code === 'htmlExtension' ? 'ignore' : 'warn'),
   };
@@ -281,13 +287,29 @@
     bite.ready = true;
   }
 
-  // p5 draws black on white by default.
+  // Libraries draw black or white by default, and one of the modes hides it. Here the default is ink.
   const create = p5.prototype.createCanvas;
   p5.prototype.createCanvas = function (...args) {
     const canvas = create.apply(this, args);
     this.stroke(bite.color('ink'));
     this.fill(bite.color('ink'));
+    this._renderer._strokeSet = false;  // p5 outlines text once a stroke is set
     return canvas;
+  };
+  THREE.WebGLRenderer = class extends THREE.WebGLRenderer {
+    constructor(options) { super({ antialias: true, alpha: true, ...options }); }
+  };
+  ['MeshBasic', 'MeshLambert', 'MeshPhong', 'MeshStandard', 'MeshPhysical', 'MeshToon', 'LineBasic', 'LineDashed', 'Points', 'Sprite'].forEach(n => {
+    const name = `${n}Material`;
+    THREE[name] = class extends THREE[name] {
+      constructor(o = {}) { super(o.map || o.vertexColors ? o : { color: bite.color('ink'), ...o }); }
+    };
+  });
+  THREE.GridHelper = class extends THREE.GridHelper {
+    constructor(size, divisions, center = bite.color('grid'), lines = center) { super(size, divisions, center, lines); }
+  };
+  THREE.ArrowHelper = class extends THREE.ArrowHelper {
+    constructor(dir, origin, length, color = bite.color('ink'), ...head) { super(dir, origin, length, color, ...head); }
   };
 
   // p5 measures the pointer in screen pixels, and the page is scaled.

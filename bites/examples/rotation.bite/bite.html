@@ -22,14 +22,14 @@
     const scene = new Scene();
     const camera = new PerspectiveCamera(40, w / h, 0.1, 100);
     camera.position.set(3.2, 2.4, 3.6);
-    const gl = new WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    const gl = new WebGLRenderer();
     gl.setPixelRatio(devicePixelRatio); gl.setSize(w, h);
     const labels = new CSS2DRenderer();
     labels.setSize(w, h);
     Object.assign(labels.domElement.style, { position: 'absolute', inset: 0 });
     stage.append(gl.domElement, labels.domElement);
     new OrbitControls(camera, labels.domElement);
-    scene.add(new GridHelper(4, 8, bite.color('grid'), bite.color('grid')));
+    scene.add(new GridHelper(4, 8));
 
     const frame = new Group();
     const axis = (dir, color, tex) => {
