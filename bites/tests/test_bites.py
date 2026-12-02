@@ -1,4 +1,5 @@
 import base64
+import http.server
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -30,6 +32,7 @@ BEATS = {
     "residual": ["residual-stream/attention-reads", "residual-stream/attention-adds", "residual-stream/mlp"],
     "sigmoid": ["sigmoid/curve", "sigmoid/derivative"],
     "rotation": ["rotation/basis", "rotation/rotate"],
+    "dot-product-projection": ["dot-product/vectors", "dot-product/shadow", "dot-product/turn"],
     "descent": ["descent/bowl", "descent/step", "descent/converge"],
 }
 
@@ -90,7 +93,7 @@ def line_of(bite: Path, text: str) -> int:
 
 
 def shots(home: Path, name="t"):
-    return [Image.open(p).convert("RGB") for p in sorted((home / f"{name}.bite/.build/shots").glob("*.png"))]
+    return [Image.open(p).convert("RGB") for p in sorted((home / f"{name}.bite/.build/shots/light landscape").glob("*.png"))]
 
 
 # ---------------------------------------------------------------- pages and pictures
@@ -109,6 +112,7 @@ def browse(home):
             tab.wait_for_function("bite.ready")
             return tab
 
+        page.browser = browser
         yield page
         browser.close()
 
@@ -206,9 +210,10 @@ def test_sun_is_at_the_time_zones_city():
 
 @pytest.mark.parametrize("name", BEATS)
 def test_example_builds_and_shows_every_beat(home, name):
-    bite = example(home, name)
+    bite = copy(home, name)
+    bites(home, "build", name, "--mode", "light")
     assert json.loads((bite / ".build/meta.json").read_text())["beats"] == BEATS[name]
-    shots = [Image.open(bite / ".build/shots" / f"{b.replace('/', ' ')}.png").convert("RGB") for b in BEATS[name]]
+    shots = [Image.open(bite / ".build/shots/light landscape" / f"{b.replace('/', ' ')}.png").convert("RGB") for b in BEATS[name]]
     for shot in shots:
         assert ink(shot.crop(STAGE)) > 1000
         assert ink(shot.crop(CAPTION)) > 1000
@@ -216,7 +221,7 @@ def test_example_builds_and_shows_every_beat(home, name):
         assert ImageChops.difference(a.crop(STAGE), b.crop(STAGE)).getbbox()
     grid = Image.open(bite / ".build/grid.png").convert("RGB")
     for k, shot in enumerate(shots):
-        tile = grid.crop((k * 648, 32, k * 648 + 640, 432))
+        tile = grid.crop((k * 648, 64, k * 648 + 640, 464))
         assert ImageChops.difference(tile, shot.resize((640, 400), Image.LANCZOS)).getbbox() is None
 
 
@@ -225,10 +230,10 @@ def test_rebuild_shows_only_changed_beats_and_show_prints_a_picture(home):
     assert "2 of 2 beats shown" in build(home, "sigmoid")
     change(bite, "Its slope is", "The slope is")
     assert "1 of 2 beats shown" in build(home, "sigmoid")
-    assert Image.open(bite / ".build/grid.png").size == (640, 432)
+    assert Image.open(bite / ".build/grid.png").size == (640, 472)
     out = bites(home, "build", "sigmoid", "--show").stdout
     jpeg = Image.open(io.BytesIO(base64.b64decode(out.removeprefix("data:image/jpeg;base64,"), validate=True)))
-    assert jpeg.size == (1288, 432)
+    assert jpeg.size == (1288, 472)
 
 
 def test_cache_recompiles_only_changed_blocks(home):
@@ -274,7 +279,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 %% beat: Two
   \begin{scope}[on background layer]\fill[red, fill opacity=0.5] (-3,-3) rectangle (4,4);\end{scope}
 \end{tikzpicture}</script><figcaption data-beat="One">a</figcaption><figcaption data-beat="Two">b</figcaption></section>""")
-    frames = re.findall(r'<div data-beat="[^"]*"><div class="mode-light">.*?</div>', page, re.S)
+    frames = re.findall(r'<div data-beat="[^"]*"><div class="view light landscape">.*?</div>', page, re.S)
     assert len(frames) == 2
     boxes = [re.search(r"viewBox='([^']+)'", f).group(1) for f in frames]
     assert boxes[0] == boxes[1]
@@ -285,7 +290,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 def test_two_tikz_blocks_do_not_share_ids(home):
     block = r"<section data-concept='C%d'><script type='text/tikz'>\begin{tikzpicture}\node{%s};\end{tikzpicture}</script><figcaption data-beat='B'>c</figcaption></section>"
     page = built_page(home, block % (1, "abc") + block % (2, r"\textsf{abc}") + block % (3, "abc"))  # 1 and 3 are the same picture
-    svgs = re.findall(r'<div class="mode-light">(<svg.*?</svg>)', page, re.S)
+    svgs = re.findall(r'<div class="view light landscape">(<svg.*?</svg>)', page, re.S)
     ids = [set(re.findall(r"""\bid=["']([^"']+)""", s)) for s in svgs]
     assert len(ids) == 3 and all(ids) and len(set.union(*ids)) == sum(map(len, ids))
     for s, own in zip(svgs, ids):
@@ -332,7 +337,7 @@ def test_mpl_draws_the_characters_it_is_given(home):
 def test_an_mpl_label_past_the_figure_edge_is_whole(home, browse):
     built_page(home, mpl("ax.set_xlabel('gggg', fontsize=90)"))
     page = browse()
-    bottom = page.evaluate("document.querySelector('.mode-light svg').getBoundingClientRect().bottom")
+    bottom = page.evaluate("document.querySelector('.view.light.landscape svg').getBoundingClientRect().bottom")
     below = np.asarray(shot(page))[int(bottom) + 2:750]
     assert (below < 100).all(axis=2).sum() > 2000  # the caption alone is a few dozen
 
@@ -360,7 +365,7 @@ def test_code_block_keeps_its_attributes(home):
     ("rotation", "beat('Rotate'", "beat('Spin'", "do not match captions"),
     ("softmax", "⟦power:np.exp(s)⟧", "⟦power:np.exp(s)", "bite.html:LINE: an unclosed or nested"),
     ("softmax", "bite.hl(code, 'total')", "bite.hl(code, 'nope')", "bite.hl found nothing"),
-    ("softmax", "const svg = d3.select(stage);", "const svg = d3.select(stage); svg.append('text').text('$x^2$');", "unrendered math"),
+    ("softmax", "const yp =", "svg.append('text').text('$x^2$'); const yp =", "unrendered math"),
     ("softmax", "Softmax divides each bar", "Softmax divides each bar " * 12 + "each bar", "too long for its box"),
     ("softmax", "<pre data-lang=", "<img src='https://example.com/a.png'><pre data-lang=", "must be standalone"),
     ("softmax", '<pre data-lang="python">', '<pre data-lang = "python">', "did not recognize this block"),
@@ -751,7 +756,9 @@ def test_every_tool_draws_clearly_in_both_modes(home, browse, name, mode):
 def test_a_tikz_double_line_has_a_gap_in_both_modes(home, browse):
     built_page(home, tikz(r"\draw[double, double distance=20pt, line width=5pt] (0,0) -- (8,0);"))
     for mode, seen in SEEN.items():
-        assert shot(browse(mode=mode)).getpixel((640, 311)) == seen["bg"]
+        page = browse(mode=mode)
+        x, y = page.evaluate("(() => { const r = document.querySelector('.stage').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()")
+        assert shot(page).getpixel((int(x), int(y))) == seen["bg"]
 
 
 def test_stretchy_latex_takes_its_color(home, browse):
@@ -809,7 +816,7 @@ DEFAULTS = {
         "lit": (three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: bite.color('score') })), new THREE.AmbientLight('white', .6), new THREE.DirectionalLight('white', 3))"), {}),
     },
     "mpl": {
-        "frame": (mpl("ax.set_xticks([]); ax.set_yticks([])"), dict(ink=500)),
+        "frame": (mpl("ax.set_xticks([]); ax.set_yticks([]); [s.set_linewidth(3) for s in ax.spines.values()]"), dict(ink=1500)),
         "ticks": (mpl("[s.set_visible(False) for s in ax.spines.values()]; ax.tick_params(labelbottom=False, labelleft=False, length=20, width=3)"), dict(ink=300)),
         "tick labels": (mpl("[s.set_visible(False) for s in ax.spines.values()]; ax.tick_params(length=0)"), dict(ink=300)),
         "axis label": (axes("ax.set_xlabel('label', fontsize=40)"), dict(ink=300)),
@@ -878,7 +885,7 @@ def test_every_default_shows_in_both_modes(home, browse, tool):
         page = browse(mode=mode)
         for name, (_, expected) in DEFAULTS[tool].items():
             page.evaluate("id => bite.go(bite.beats.findIndex(b => b.id === id), { instant: true })", beat_id(name))
-            stage = np.asarray(shot(page).crop(STAGE)).astype(int)
+            stage = np.asarray(shot(page).crop((0, 0, 1280, 690))).astype(int)  # a one-line caption is under it
             for color, least in expected.items():
                 assert (abs(stage - seen[color]).max(axis=2) < 40).sum() >= least, f"{tool} {name} in {mode}: {color}"
 
@@ -887,6 +894,247 @@ def test_a_color_only_one_mode_shows_fails_the_build(home):
     write(home, batch(LOST))
     stderr = refused(home)
     assert [name for name in LOST if f"{beat_id(name)}: something drawn" not in stderr] == []
+
+
+# ---------------------------------------------------------------- any screen, touch, and what the build shows
+
+@pytest.mark.parametrize("size, portrait", [((1280, 800), False), ((900, 900), False), ((1700, 600), False), ((450, 800), True), ((393, 660), True), ((768, 1024), True)])
+def test_the_page_fills_any_window_and_text_keeps_its_size_against_the_short_side(home, browse, size, portrait):
+    example(home, "softmax")
+    page = browse("softmax", size=size)
+    k = min(size) / (450 if portrait else 800)
+    box, bar, text = page.evaluate("""(() => { const r = n => { const b = document.querySelector(n).getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; };
+        return [r('body'), r('.bite-bar'), document.querySelector('figcaption').getBoundingClientRect().height / document.querySelector('figcaption').offsetHeight]; })()""")
+    assert box == pytest.approx([0, 0, *size], abs=0.6)
+    assert bar[1] + bar[3] == pytest.approx(size[1], abs=0.6) and text == pytest.approx(k, abs=0.01)
+    assert page.evaluate("document.documentElement.classList.contains('portrait')") is portrait
+
+
+def test_in_portrait_the_caption_is_under_the_stage_and_nothing_leaves_the_window(home, browse):
+    example(home, "softmax")
+    page = browse("softmax", size=(450, 800))
+    boxes = page.evaluate("['svg.stage', 'pre.code', 'figcaption.on', '.bite-bar'].map(n => { const b = document.querySelector(n).getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; })")
+    for a, b in zip(boxes, boxes[1:]):
+        assert a[3] <= b[1] + 1
+    assert all(l >= 0 and r <= 450 and b <= 800.5 for l, t, r, b in boxes)
+
+
+def test_a_resized_window_rebuilds_the_scene_at_the_same_beat(home, browse):
+    example(home, "descent")
+    page = browse("descent", mode="light")
+    page.keyboard.press("End")
+    page.evaluate("window.old = true")
+    page.set_viewport_size({"width": 450, "height": 800})
+    page.wait_for_function("!window.old && window.bite && bite.ready")
+    assert page.evaluate("[location.hash, location.search, document.querySelector('canvas').offsetWidth]") == ["#descent/converge", "?mode=light", 418]
+    page.wait_for_timeout(600)
+    page.evaluate("window.same = true")
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.same") is True
+
+
+def test_mpl_and_tikz_are_drawn_for_each_orientation(home, browse):
+    built_page(home, batch({"one": mpl("ax.set_axis_off(); ax.text(.5, .5, 'PORTRAIT' if portrait else 'x', ha='center', fontsize=30)"),
+                            "two": tikz(r"\ifportrait\fill (0,0) rectangle (1,3);\else\fill (0,0) rectangle (3,1);\fi")}))
+    for size, tall in (((1280, 800), False), ((450, 800), True)):
+        page = browse(size=size)
+        page.evaluate("bite.go(1, { instant: true })")
+        l, t, r, b = page.evaluate("(() => { const g = [...document.querySelectorAll('section.on .view')].find(v => v.offsetHeight).querySelector('svg').getBBox(); return [g.x, g.y, g.x + g.width, g.y + g.height]; })()")
+        assert (b - t > r - l) is tall
+
+
+def swipe(page, dx, dy, ms=100, at="figcaption.on"):
+    return page.evaluate("""([dx, dy, ms, at]) => { const n = document.querySelector(at), r = n.getBoundingClientRect(), x = r.x + 20, y = r.y + 9;
+        const fire = (type, x, y, live) => { const e = new Event(type, { bubbles: true }), t = [{ clientX: x, clientY: y, target: n }];
+          for (const [k, value] of Object.entries({ touches: live ? t : [], changedTouches: t, timeStamp: live ? 0 : ms })) Object.defineProperty(e, k, { value }); n.dispatchEvent(e); };
+        fire('touchstart', x, y, true); fire('touchend', x + dx, y + dy, false); return location.hash; }""", [dx, dy, ms, at])
+
+
+def test_swipes_turn_the_page_and_taps_presses_selections_and_dragged_things_do_not(home, browse):
+    example(home, "softmax")
+    page = browse("softmax", size=(450, 800))
+    a, b, c = (f"#{x}" for x in BEATS["softmax"])
+    assert swipe(page, -90, 5) == b and swipe(page, 5, -90) == c
+    assert swipe(page, 90, 0) == b and swipe(page, 0, 90) == a
+    assert swipe(page, -20, 0) == a and swipe(page, -90, 0, ms=900) == a
+    page.evaluate("getSelection().selectAllChildren(document.querySelector('figcaption.on'))")
+    assert swipe(page, -90, 0) == a
+    page.evaluate("getSelection().removeAllRanges(); document.querySelector('svg.stage').style.touchAction = 'none'")
+    assert swipe(page, -90, 0, at="svg.stage rect") == a
+
+
+def test_touch_screens_have_no_arrows_and_every_screen_has_the_link_button(home, browse):
+    example(home, "softmax")
+    for size in ((1280, 800), (450, 800)):
+        page = browse("softmax", size=size)
+        assert page.is_visible(".bite-link") and page.is_visible(".bite-prev")
+        link, moon = page.evaluate("['.bite-link', '.bite-moon'].map(n => document.querySelector(n).getBoundingClientRect().x)")
+        assert link < moon
+    rules = page.evaluate("[...document.styleSheets].flatMap(s => [...s.cssRules]).filter(r => r.media?.mediaText === '(pointer: coarse)').map(r => r.cssText).join()")
+    assert ".bite-prev, .bite-next" in rules and "none" in rules
+
+
+def test_the_link_button_copies_the_address_without_the_mode(home, browse):
+    example(home, "softmax")
+    page = browse("softmax", mode=None)
+    page.evaluate("navigator.clipboard.writeText = async s => { window.copied = s; }") if page.evaluate("!!navigator.clipboard") else pytest.fail("no clipboard")
+    page.goto(page.url.split("#")[0] + "?mode=dark#softmax/normalize")
+    page.wait_for_function("bite.ready")
+    page.evaluate("navigator.clipboard.writeText = async s => { window.copied = s; }")
+    page.click(".bite-link")
+    page.wait_for_selector(".bite-toast")
+    assert page.evaluate("copied").endswith("/softmax.bite/index.html#softmax/normalize")
+
+
+@pytest.mark.parametrize("flags, size, labels", [
+    ([], (1288, 464), 1),
+    (["--orientation", "portrait"], (728, 704), 1),
+    (["--mode", "both", "--orientation", "both"], (1288, 32 + 2 * (32 + 408) + 2 * (32 + 648)), 4),
+])
+def test_the_build_shows_the_views_it_is_asked_for(home, flags, size, labels):
+    example(home, "sigmoid")
+    out = bites(home, "build", "sigmoid", *flags).stdout
+    assert out.count("beats shown") == labels
+    w, h = Image.open(home / "sigmoid.bite/.build/grid.png").size
+    assert (w, h) == (max(size[0], 640), size[1] + (8 if len(flags) < 4 else 0))
+
+
+def test_a_named_mode_is_shown_whatever_the_hour(home):
+    example(home, "sigmoid")
+    for mode, seen in SEEN.items():
+        bites(home, "build", "sigmoid", "--mode", mode)
+        assert Image.open(home / "sigmoid.bite/.build/grid.png").getpixel((20, 100)) == seen["bg"]
+
+
+# ---------------------------------------------------------------- the public site, on a local git host and web server
+
+@pytest.fixture
+def host(tmp_path, home):
+    """A git repo and a web server that serves its main branch. Returns the CLI with the site pointed there."""
+    repo = tmp_path / "host.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", repo], check=True)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.partition("?")[0].lstrip("/")
+            path += "index.html" if path == "" or path.endswith("/") else ""
+            file = subprocess.run(["git", "--git-dir", repo, "show", f"main:{path}"], capture_output=True)
+            self.send_response(404 if file.returncode else 200)
+            self.send_header("Content-Type", {"js": "text/javascript", "css": "text/css", "json": "application/json"}.get(path.rsplit(".")[-1], "text/html"))
+            self.end_headers()
+            self.wfile.write(file.stdout)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+
+    def run(*args):
+        env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "BITES_SITE_REPO": str(repo), "BITES_SITE_URL": url, "BITES_SITE": str(tmp_path / "site"),
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        return subprocess.run([CLI, *args], capture_output=True, text=True, env=env)
+
+    run.url, run.repo = url, repo
+    yield run
+    server.shutdown()
+
+
+def tab(browse, url):
+    page = browse.browser.new_page(viewport={"width": 1280, "height": 800})
+    page.goto(url)
+    page.wait_for_function("bite.ready")
+    return page
+
+
+def test_publish_prints_live_links_and_updates_what_is_published(home, host, browse):
+    for name in ("softmax", "sigmoid"):
+        example(home, name)
+    r = host("publish", "softmax", "sigmoid")
+    assert r.stdout.split() == [f"{host.url}/softmax/", f"{host.url}/sigmoid/"], r.stderr
+    page = tab(browse, f"{host.url}/softmax/#softmax/normalize")
+    page.evaluate("window.old = true")
+    change(home / "softmax.bite", "Softmax divides each bar", "Softmax splits each bar")
+    build(home, "softmax")
+    assert host("publish", "sigmoid").stdout.split() == [f"{host.url}/sigmoid/"]
+    page.wait_for_function("!window.old && window.bite && bite.ready", timeout=30000)  # the open page reloads by itself
+    assert "Softmax splits" in page.inner_text("figcaption.on") and page.url.endswith("#softmax/normalize")
+    assert host("link", "softmax#softmax/scores").stdout.strip() == f"{host.url}/softmax/#softmax/scores"
+    assert "no beat" in host("link", "softmax#x/y").stderr
+
+
+def test_published_pages_share_one_library(home, host):
+    for name in ("softmax", "sigmoid"):
+        example(home, name)
+    host("publish", "softmax", "sigmoid")
+    files = subprocess.run(["git", "--git-dir", host.repo, "ls-tree", "-rl", "main"], capture_output=True, text=True).stdout.splitlines()
+    sizes = {l.split()[-1]: int(l.split()[3]) for l in files}
+    assert sizes["softmax/index.html"] < 200_000 and len([f for f in sizes if f.startswith("lib/vendor") and f.endswith(".js")]) == 1
+
+
+def test_the_sidebar_lists_newest_first_searches_loosely_and_opens_a_bite(home, host, browse):
+    for name in ("softmax", "sigmoid", "descent"):
+        example(home, name)
+    os.utime(home / "sigmoid.bite/bite.html", (2e9, 2e9))
+    host("publish", "softmax", "sigmoid", "descent")
+    page = tab(browse, f"{host.url}/softmax/")
+    assert page.is_hidden(".bite-site")
+    page.click(".bite-burger")
+    page.wait_for_selector(".bite-site nav button")
+    assert "sigmoid" in page.inner_text(".bite-site nav button >> nth=0").lower() and page.locator(".bite-site nav button").count() == 3
+    page.fill(".bite-site input", "gradeint")  # a typo
+    page.wait_for_function("document.querySelectorAll('.bite-site nav button').length === 1")
+    page.keyboard.press("ArrowRight")
+    assert page.url.endswith("#softmax/scores")  # keys in the search field do not turn the page
+    page.click(".bite-site nav button")
+    page.wait_for_url("**/descent/**")
+
+
+def test_unpublish_takes_bites_and_snapshots_off(home, host):
+    for name in ("softmax", "sigmoid"):
+        example(home, name)
+    host("publish", "softmax", "sigmoid")
+    host("snapshot", "pack", "softmax")
+    assert host("unpublish", "softmax").returncode == 0
+    served = lambda path: subprocess.run(["curl", "-fsS", f"{host.url}/{path}"], capture_output=True).returncode == 0
+    assert not served("softmax/") and served("sigmoid/") and served("snapshots/pack.html")
+    assert host("unpublish").returncode != 0 and "not published" in host("unpublish", "nope").stderr
+    assert host("unpublish", "--all").returncode == 0
+    assert not served("sigmoid/") and not served("snapshots/pack.html") and not served("snapshots/pack/")
+    assert "not published" in host("link", "sigmoid").stderr
+
+
+def test_a_snapshot_link_downloads_one_file_that_works_offline(home, host, browse, tmp_path):
+    for name in ("softmax", "descent"):
+        example(home, name)
+    r = host("snapshot", "pack", "softmax", "descent")
+    assert r.stdout.strip() == f"{host.url}/snapshots/pack/", r.stderr
+    page = browse.browser.new_page()
+    with page.expect_download() as got:
+        page.goto(r.stdout.strip())
+    assert got.value.suggested_filename == "pack.html"
+    file = tmp_path / "pack.html"
+    got.value.save_as(file)
+    page = browse.browser.new_page(viewport={"width": 450, "height": 800})
+    page.route("http*://**/*", lambda route: route.abort())
+    page.goto(file.as_uri())
+    page.wait_for_function("bite.ready")
+    assert "raw scores" in page.inner_text("figcaption.on")
+    page.click(".bite-burger")
+    page.click(".bite-site nav button >> text=Gradient")
+    page.wait_for_function("window.bite && bite.ready && document.querySelector('canvas')")
+    assert page.evaluate("bite.error") is None
+
+
+def test_publish_refuses_what_is_not_built_or_built_by_another_version(home, host):
+    copy(home, "softmax")
+    assert "is not built" in host("publish", "softmax").stderr
+    build(home, "softmax")
+    index = home / "softmax.bite/index.html"
+    index.write_text(index.read_text().replace("Math.random.seed", "Math.random.sead", 1))
+    assert "another version" in host("publish", "softmax").stderr
+    assert "nothing is published" in host("publish").stderr
 
 
 # ---------------------------------------------------------------- Bites.app, built from this checkout, isolated home

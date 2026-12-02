@@ -1,4 +1,4 @@
-"""Runs one text/mpl block in its own process. Palette JSON in argv, code on stdin, JSON on stdout."""
+"""Runs one text/mpl block in its own process. Palette JSON and orientation in argv, code on stdin, JSON on stdout."""
 import contextlib
 import io
 import json
@@ -15,6 +15,7 @@ from .colors import cycle
 
 plt.switch_backend("svg")  # before the first figure, which would start the Mac's window backend
 C = json.loads(sys.argv[1])
+portrait = sys.argv[2] == "portrait"
 plt.rcParams.update({
     "svg.hashsalt": "bites",
     "font.family": ["STIXGeneral", "DejaVu Serif"],  # not cmr10: it draws _ < > | { } " as other characters
@@ -23,6 +24,7 @@ plt.rcParams.update({
     "font.size": 13,
     "axes.spines.top": False,
     "axes.spines.right": False,
+    "figure.figsize": (4.5, 5) if portrait else (8, 4.5),  # about the shape of the stage
     "axes.prop_cycle": plt.cycler(color=[C[n] for n in cycle(C)]),
     **dict.fromkeys(["axes.edgecolor", "axes.labelcolor", "xtick.color", "ytick.color", "text.color", "hatch.color",
                      "patch.edgecolor", "boxplot.boxprops.color",
@@ -31,7 +33,7 @@ plt.rcParams.update({
     **dict.fromkeys(["figure.facecolor", "axes.facecolor", "legend.facecolor"], C["bg"]),
     **dict.fromkeys(["axes3d.xaxis.panecolor", "axes3d.yaxis.panecolor", "axes3d.zaxis.panecolor"], C["bg"]),
 })
-# A block runs once per mode and must draw the same data.
+# A block runs once per view and must draw the same data.
 random.seed(0)
 np.random.seed(0)
 default_rng = np.random.default_rng
@@ -67,11 +69,11 @@ def _beat(name: str):
     frames.append([name, _svg()])
 
 
-fig, ax = plt.subplots(figsize=(8, 4.5))
+fig, ax = plt.subplots()
 code = sys.stdin.read()
 try:
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries only the result
-        exec(compile(code, "<mpl>", "exec"), {"np": np, "plt": plt, "fig": fig, "ax": ax, "beat": beat, **C})
+        exec(compile(code, "<mpl>", "exec"), {"np": np, "plt": plt, "fig": fig, "ax": ax, "beat": beat, "portrait": portrait, **C})
     if called != [name for name, _ in frames]:
         raise ValueError("write `with beat(...):`, a beat holds the lines inside it")
     frames = frames or [[None, _svg()]]

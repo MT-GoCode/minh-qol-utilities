@@ -20,7 +20,7 @@
 </script>
 
 <section data-concept="Softmax">
-  <svg class="stage" viewBox="0 0 640 400"></svg>
+  <svg class="stage"></svg>
   <pre data-lang="python">
 def softmax(s):
     e = ⟦power:np.exp(s)⟧
@@ -30,12 +30,13 @@ def softmax(s):
   <figcaption data-beat="Exponentiate">Softmax replaces each score with $\textcolor{power}{e^{\textcolor{score}{s_i}}}$. Every bar is now positive, and the largest score grows the most.</figcaption>
   <figcaption data-beat="Normalize">Softmax divides each bar by the sum $\textcolor{total}{\sum_j e^{s_j} = 11.58}$. The four $\textcolor{prob}{p_i}$ now add to <em>exactly 1</em>.</figcaption>
   <script>
-  bite.scene(({ section, stage, beat }) => {
-    const svg = d3.select(stage);
-    const x = d3.scaleBand().domain(d3.range(4)).range([60, 600]).padding(0.35);
+  bite.scene(({ section, stage, beat, portrait }) => {
+    const W = portrait ? 340 : 640;
+    const svg = d3.select(stage).attr('viewBox', `0 0 ${W} 400`);
+    const x = d3.scaleBand().domain(d3.range(4)).range([20, W - 20]).padding(0.35);
     const y = d3.scaleLinear().domain([-1.2, 7.5]).range([340, 20]);
     const yp = d3.scaleLinear().domain([0, 0.7]).range([340, 20]);
-    const axis = svg.append('line').attr('x1', 40).attr('x2', 620).attr('y1', y(0)).attr('y2', y(0)).attr('stroke', bite.color('ink'));
+    const axis = svg.append('line').attr('x1', 0).attr('x2', W).attr('y1', y(0)).attr('y2', y(0)).attr('stroke', bite.color('ink'));
     const bar = (v, s = y) => ({ y: s(Math.max(0, v)), height: Math.abs(s(v) - s(0)) });
     const bars = svg.selectAll('rect').data(scores).join('rect')
       .attr('x', (_, i) => x(i)).attr('width', x.bandwidth()).attr('fill', bite.color('score'))

@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import HOME, BiteError
+from . import HOME, BiteError, publish
 
 
 def _bite(arg: str, needs: str) -> Path:
@@ -23,7 +23,7 @@ def cmd_build(args) -> None:
 
     bite = _bite(args.bite, "bite.html")
     try:
-        status = build(bite)
+        status = build(bite, args.mode, args.orientation)
     except BiteError as e:
         sys.exit(f"bites: {e}")
     grid = bite / ".build/grid.png"
@@ -49,6 +49,31 @@ def cmd_open(args) -> None:
     subprocess.run(["open", "-a", "Bites", target], check=True)
 
 
+def _published(do) -> None:
+    try:
+        print(do())
+    except BiteError as e:
+        sys.exit(f"bites: {e}")
+
+
+def cmd_publish(args) -> None:
+    _published(lambda: "\n".join(publish.publish(args.slugs)))
+
+
+def cmd_unpublish(args) -> None:
+    if bool(args.names) == args.all:
+        sys.exit("bites: name what to unpublish, or use --all")
+    _published(lambda: publish.unpublish(args.names) or "unpublished")
+
+
+def cmd_snapshot(args) -> None:
+    _published(lambda: publish.snapshot(args.name, args.slugs))
+
+
+def cmd_link(args) -> None:
+    _published(lambda: publish.link(*args.bite.partition("#")[::2]))
+
+
 def cmd_ls(args) -> None:
     rows = []
     for meta in HOME.glob("*.bite/.build/meta.json"):
@@ -70,10 +95,26 @@ def main() -> None:
     b.add_argument("bite", help="slug in ~/bites, or a path to a .bite folder")
     b.add_argument("--show", action="store_true",
                    help="print the grid as one data URI, which Claude Code's Bash tool shows as a picture")
+    b.add_argument("--mode", choices=["sun", "light", "dark", "both"], default="sun", help="grid of which mode (default: by the sun)")
+    b.add_argument("--orientation", choices=["landscape", "portrait", "both"], default="landscape", help="grid of which orientation")
     b.set_defaults(fn=cmd_build)
     o = sub.add_parser("open", help="show a bite in Bites.app (one tab per bite)")
     o.add_argument("bite", help="slug, path, or bite://slug#concept/beat")
     o.set_defaults(fn=cmd_open)
+    pub = sub.add_parser("publish", help="publish bites, update every published one, wait until live, print the links")
+    pub.add_argument("slugs", nargs="*", help="none: only update what is published")
+    pub.set_defaults(fn=cmd_publish)
+    un = sub.add_parser("unpublish", help="take bites or snapshots off the site")
+    un.add_argument("names", nargs="*")
+    un.add_argument("--all", action="store_true", help="everything, snapshots too")
+    un.set_defaults(fn=cmd_unpublish)
+    snap = sub.add_parser("snapshot", help="publish one offline HTML file of some bites, print its download link")
+    snap.add_argument("name")
+    snap.add_argument("slugs", nargs="+")
+    snap.set_defaults(fn=cmd_snapshot)
+    li = sub.add_parser("link", help="print the public link of a published bite")
+    li.add_argument("bite", help="slug or slug#concept/beat")
+    li.set_defaults(fn=cmd_link)
     ls = sub.add_parser("ls", help="list bites, newest first")
     ls.add_argument("words", nargs="*", help="words that must all appear in slug, title or tags")
     ls.set_defaults(fn=cmd_ls)

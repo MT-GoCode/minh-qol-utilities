@@ -1,0 +1,56 @@
+<title>The dot product is the length of a shadow</title>
+<meta name="tags" content="linear algebra, dot product, 3d">
+
+<style>
+  :root {
+    --va: light-dark(#b8431f, #ff9d7a);
+    --vb: light-dark(#3f5f9e, #8ab4f0);
+    --shadow: light-dark(#2f7a55, #6fd3a0);
+    --em: light-dark(#7b2fbe, #ff5fd2);
+  }
+  em { color: var(--em); font-style: normal; }
+</style>
+
+<section data-concept="Dot product">
+  <div class="stage"></div>
+  <figcaption data-beat="Vectors">Two vectors in space. $\textcolor{va}{\mathbf{a}}$ has length $2$. $\textcolor{vb}{\hat{\mathbf{b}}}$ has length $1$. The angle between them is $\theta = 40^\circ$.</figcaption>
+  <figcaption data-beat="Shadow">A perpendicular from the tip of $\textcolor{va}{\mathbf{a}}$ meets the line of $\textcolor{vb}{\hat{\mathbf{b}}}$. The <em>shadow</em> has length $\textcolor{shadow}{\textcolor{va}{\lVert\mathbf{a}\rVert}\cos\theta} = 2\cos 40^\circ = \textcolor{shadow}{1.53}$.</figcaption>
+  <figcaption data-beat="Turn">$\textcolor{va}{\mathbf{a}} \cdot \textcolor{vb}{\hat{\mathbf{b}}} = \textcolor{shadow}{\lVert\mathbf{a}\rVert\cos\theta}$ is that length. At $\theta = 90^\circ$ the shadow has length $\textcolor{shadow}{0}$.</figcaption>
+  <script>
+  bite.scene(({ stage, beat, portrait }) => {
+    const { Scene, PerspectiveCamera, WebGLRenderer, CSS2DRenderer, CSS2DObject, OrbitControls, GridHelper, ArrowHelper, Vector3, Line, BufferGeometry, LineDashedMaterial, Mesh, CylinderGeometry, MeshBasicMaterial } = THREE;
+    const w = stage.clientWidth, h = stage.clientHeight;
+    const world = new Scene(), cam = new PerspectiveCamera(34, w / h, 0.1, 50);
+    cam.position.set(1.8, 2.3, 6).multiplyScalar(portrait ? 1.9 : 1); cam.lookAt(0.8, 0.95, 0);
+    const gl = new WebGLRenderer(), tags = new CSS2DRenderer();
+    gl.setPixelRatio(devicePixelRatio); gl.setSize(w, h); tags.setSize(w, h);
+    Object.assign(tags.domElement.style, { position: 'absolute', inset: 0 });
+    stage.append(gl.domElement, tags.domElement);
+    const orbit = new OrbitControls(cam, tags.domElement); orbit.target.set(0.8, 0.95, 0);
+    world.add(new GridHelper(4, 8));
+    const O = new Vector3(), X = new Vector3(1, 0, 0);
+    const arrow = (c, len) => { const a = new ArrowHelper(X, O, len, bite.color(c), 0.16, 0.09); world.add(a); return a; };
+    const a = arrow('va', 2), b = arrow('vb', 1);
+    const tag = tex => { const t = new CSS2DObject(bite.texEl(tex)); world.add(t); return t; };
+    const ta = tag('\\textcolor{va}{\\mathbf{a}}'), tb = tag('\\textcolor{vb}{\\hat{\\mathbf{b}}}');
+    tb.position.set(1, -0.18, 0);
+    const drop = new Line(new BufferGeometry(), new LineDashedMaterial({ color: bite.color('ink'), dashSize: 0.08, gapSize: 0.05 }));
+    const bar = new Mesh(new CylinderGeometry(0.035, 0.035, 1), new MeshBasicMaterial({ color: bite.color('shadow') }));
+    bar.rotation.z = Math.PI / 2;
+    world.add(drop, bar);
+    const p = { theta: 40, shadow: 0 };
+    gl.setAnimationLoop(() => {
+      const r = p.theta * Math.PI / 180, tip = new Vector3(2 * Math.cos(r), 2 * Math.sin(r), 0), foot = new Vector3(tip.x, 0, 0);
+      a.setDirection(tip.clone().normalize());
+      ta.position.copy(tip).multiplyScalar(1.08);
+      drop.geometry.setFromPoints([tip, foot]); drop.computeLineDistances();
+      drop.visible = bar.visible = p.shadow > 0.5;
+      bar.scale.y = Math.max(tip.x, 1e-4); bar.position.x = tip.x / 2;
+      gl.render(world, cam); tags.render(world, cam);
+    });
+    beat('Vectors');
+    beat('Shadow', t => t.set(p, { shadow: 1 }));
+    beat('Turn', t => t.to(p, { theta: 90, duration: 2, ease: 'power1.inOut' }));
+  });
+  </script>
+</section>

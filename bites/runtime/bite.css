@@ -1,7 +1,6 @@
-html { height: 100%; overflow: hidden; background: var(--bg); }
+html { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); }
 body {
-  position: absolute; left: 50%; top: 50%; width: 1280px; height: 800px; margin: 0;
-  transform: translate(-50%, -50%) scale(var(--bite-scale, 1));
+  position: absolute; left: 0; top: 0; margin: 0; transform-origin: 0 0;
   display: flex; flex-direction: column;
   color: var(--ink);
   font: 21px/1.55 'Source Serif 4', Georgia, serif;
@@ -10,11 +9,13 @@ body {
 
 body > section { position: relative; display: none; flex: 1; min-height: 0; flex-direction: column; padding: 32px 77px 0; }
 body > section.on { display: flex; }
+:root.portrait body > section { padding: 16px 16px 0; }
 
 .bite-stage-area {
   flex: 1; min-height: 0; display: flex; gap: 51px;
   align-items: center; justify-content: center;
 }
+:root.portrait .bite-stage-area { flex-direction: column; gap: 16px; }
 .bite-stage-area > * { max-height: 100%; max-width: 100%; min-width: 0; }
 .stage { flex: 1 1 0; align-self: stretch; position: relative; }
 /* Shapes and text in an svg are black by default. */
@@ -26,13 +27,16 @@ svg.stage, .stage > svg, .bite-frames svg, .bite-figure svg { width: 100%; heigh
 
 .bite-frames, .bite-figure { display: grid; grid-template: 100% / 100%; }
 .bite-frames > * { grid-area: 1 / 1; min-height: 0; }
-.mode-light, .mode-dark { height: 100%; min-height: 0; }
-:root:not(.dark) .mode-dark, :root.dark .mode-light { display: none; }
+.view { display: none; height: 100%; min-height: 0; }
+:root:not(.dark):not(.portrait) .light.landscape, :root:not(.dark).portrait .light.portrait,
+:root.dark:not(.portrait) .dark.landscape, :root.dark.portrait .view.dark.portrait { display: block; }
 
-/* A fixed height keeps the stage the same size on every beat. Four lines of caption fit. */
-.bite-captions { flex: 0 0 164px; box-sizing: border-box; padding: 20px 0 12px; display: flex; justify-content: center; align-items: flex-start; overflow: hidden; cursor: default; }
-figcaption { display: none; max-width: 34em; }
-figcaption.on { display: block; }
+/* The captions of a concept lie on each other, so its stage has one size on every beat: what its longest caption
+   leaves. Four lines fit, and ten in portrait, where the stage stays about as high as it is wide. */
+.bite-captions { flex: none; display: grid; max-height: 132px; margin: 20px 0 12px; overflow: auto; cursor: default; }
+:root.portrait .bite-captions { max-height: 320px; margin: 16px 0 12px; }
+figcaption { grid-area: 1 / 1; justify-self: center; align-self: start; visibility: hidden; max-width: min(34em, 100%); }
+figcaption.on { visibility: visible; }
 
 pre.code {
   flex: 0 1 auto; overflow: auto; margin: 0;
@@ -40,6 +44,9 @@ pre.code {
   font: 15px/1.6 'JetBrains Mono', ui-monospace, monospace;
 }
 .bite-stage-area > pre.code:not(:only-child) { max-width: 60%; }
+:root.portrait .bite-stage-area > pre.code:not(:only-child) { max-height: 50%; }
+:root.portrait pre.code { padding: 0 .6em; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+:root.portrait .bite-stage-area > pre.code:not(:only-child) { max-width: 100%; }
 pre.code .line { display: block; padding: 0 .4em; margin: 0 -.4em; border-radius: 3px; }
 pre.code .mark { border-radius: 3px; }
 /* Code has the same shape in both modes: the two styles differ in color only. */
@@ -60,9 +67,14 @@ pre.code span { font-weight: inherit !important; font-style: inherit !important;
 }
 .bite-bar button:hover, .bite-jump-beat:hover { outline: 1px solid var(--grid); }
 .bite-prev, .bite-next, .bite-replay { font-size: 18px !important; line-height: 1; }
-.bite-moon { position: absolute; right: 16px; font-size: 16px !important; opacity: .4; }
+.bite-moon, .bite-link { position: absolute; right: 16px; opacity: .4; }
+.bite-link { right: 62px; opacity: .7; }
+.bite-moon { font-size: 16px !important; }
 :root.dark .bite-moon { opacity: 1; }
-.bite-title { min-width: 18em; }
+.bite-title { min-width: 18em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root.portrait .bite-bar { justify-content: flex-start; padding-right: 130px; }
+:root.portrait .bite-title { min-width: 0; text-align: left; }
+@media (pointer: coarse) { .bite-prev, .bite-next { display: none; } }
 .bite-title span { margin-left: .6em; opacity: .55; }
 
 .bite-jump {

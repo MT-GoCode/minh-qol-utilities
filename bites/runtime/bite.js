@@ -9,11 +9,21 @@
   const bite = window.bite = { ready: false, error: null, beats: [] };
 
   // Day or night where the page was built, unless ?mode= says otherwise.
-  const asked = new URLSearchParams(location.search).get('mode');
+  const query = new URLSearchParams(location.search), asked = query.get('mode');
   const dark = asked ? asked === 'dark' : SunCalc.getPosition(new Date(), ...root.dataset.sun.split(',').map(Number)).altitude < 0;
   root.classList.toggle('dark', dark);
-  // A reload recolors everything, canvases included.
-  const switchMode = () => location.replace(`?mode=${dark ? 'light' : 'dark'}${location.hash}`);
+  // Text keeps one size against the short side of the window, and the page fills the rest.
+  const portrait = innerWidth < innerHeight, SHORT = portrait ? 450 : 800;
+  root.classList.toggle('portrait', portrait);
+  // A reload recolors and resizes everything, canvases included. 'still' lands on the end state of the beat.
+  const address = changes => {
+    const q = new URLSearchParams(query);
+    q.delete('still');
+    Object.entries(changes).forEach(([k, v]) => q.set(k, v));
+    return location.pathname + (String(q) && `?${q}`);
+  };
+  const reload = changes => location.replace(address({ ...changes, still: '' }) + location.hash);
+  const switchMode = () => reload({ mode: dark ? 'light' : 'dark' });
 
   const listed = name => getComputedStyle(root).getPropertyValue(`--${name}`).trim();
   bite.color = name => listed(name) || fail(`no color named "${name}"`);
@@ -142,7 +152,7 @@
     if (scenes.has(c.section)) {
       Math.random.seed(concepts.indexOf(c) + 1);  // the same numbers whichever way the reader arrives
       scenes.get(c.section)({
-        section: c.section, stage: c.section.querySelector('.stage:not(.bite-figure)'),
+        section: c.section, stage: c.section.querySelector('.stage:not(.bite-figure)'), portrait,
         // Each beat gets its own timeline, so GSAP positions ('<', 0) are relative to the beat.
         beat: (name, add) => {
           mark(name);
@@ -174,6 +184,15 @@
     c.tl = tl;
   }
 
+  // The build opens the page at the sizes it vouches for. In any other window what is too big scrolls.
+  const checking = query.has('check');
+  function checkFit(b, c) {
+    if (b.caption.offsetHeight > b.caption.parentElement.clientHeight || b.caption.scrollWidth > b.caption.clientWidth) fail(`the caption of "${b.name}" is too long for its box`);
+    for (const pre of c.section.querySelectorAll('pre.code')) {
+      if (pre.scrollHeight > pre.clientHeight || pre.scrollWidth > pre.clientWidth) fail(`a code block in "${c.name}" is too big for the stage`);
+    }
+  }
+
   let cur = -1, shown = null, playing = null, title, jump;
 
   function go(i, { instant = false } = {}) {
@@ -182,11 +201,7 @@
     concepts.forEach(x => x.section.classList.toggle('on', x === c));
     c.captions.forEach(x => x.classList.toggle('on', x === b.caption));
     if (!c.tl) buildTimeline(c);
-    const box = b.caption.parentElement;
-    if (box.scrollHeight > box.clientHeight || box.scrollWidth > box.clientWidth) fail(`the caption of "${b.name}" is too long for its box`);
-    for (const pre of c.section.querySelectorAll('pre.code')) {
-      if (pre.scrollHeight > pre.clientHeight || pre.scrollWidth > pre.clientWidth) fail(`a code block in "${c.name}" is too big for the stage`);
-    }
+    if (checking) checkFit(b, c);
     const next = bite.beats[i + 1];
     const start = c.tl.labels[b.name];
     const end = next && next.concept === c ? c.tl.labels[next.name] - GAP / 2 : c.tl.duration();
@@ -198,7 +213,7 @@
     if (instant) {
       c.tl.seek(end, false);
       placeLabels();
-      if (stageSize(c) !== c.size) fail(`in "${b.name}" the stage changes size, and labels and canvases do not. Hide things with opacity, not display`);
+      if (checking && stageSize(c) !== c.size) fail(`in "${b.name}" the stage changes size, and labels and canvases do not. Hide things with opacity, not display`);
     } else {
       playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
     }
@@ -206,7 +221,7 @@
     title.replaceChildren(`${c.name} · ${b.name} `, el('span', '', `${i + 1}/${bite.beats.length}`));
     if (shown === b.id) return;  // WebKit allows 100 replaceState calls per 10 s
     shown = b.id;
-    history.replaceState(null, '', `#${b.id}`);
+    history.replaceState(null, '', `${address({})}#${b.id}`);
     window.webkit?.messageHandlers.bite?.postMessage(b.id);
   }
   bite.go = go;
@@ -218,6 +233,14 @@
     title = btn('bite-title', '', () => toggleJump());
     btn('bite-next', '›', () => go(cur + 1));
     btn('bite-replay', '↻', () => go(cur));
+    const native = window.webkit?.messageHandlers.copy;  // the app copies a bite:// link
+    if (native || navigator.clipboard) {
+      btn('bite-link', 'link', async () => {
+        if (native) return native.postMessage('');
+        await navigator.clipboard.writeText(location.origin + location.pathname + location.hash);
+        bite.toast('Link copied');
+      });
+    }
     btn('bite-moon', '☾', switchMode);
     document.body.append(nav);
     jump = el('div', 'bite-jump');
@@ -244,6 +267,22 @@
     if (act) { e.preventDefault(); act(); }
   }
 
+  // A quick drag of one finger turns the page. A long press still selects text, and an element that handles
+  // its own drags (touch-action none, as OrbitControls sets it) keeps them.
+  let touch = null;
+  const ownDrag = n => n.closest('input, select, textarea, .bite-jump, .bite-site') ||
+    (function up(e) { return e && (getComputedStyle(e).touchAction === 'none' || up(e.parentElement)); })(n);
+  function onTouchStart(e) {
+    const t = e.touches[0];
+    touch = e.touches.length === 1 && !ownDrag(e.target) ? { x: t.clientX, y: t.clientY, time: e.timeStamp } : null;
+  }
+  function onTouchEnd(e) {
+    if (!touch || !getSelection().isCollapsed || e.timeStamp - touch.time > 600) return;  // a long press starts a selection at about 500 ms
+    const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
+    const move = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+    if (Math.abs(move) > 40) go(cur + (move < 0 ? 1 : -1));  // 40 px: well past the few pixels a tap moves
+  }
+
   // auto-render skips SVG text and leaves unbalanced math as plain text, so any delimiter left is a defect.
   function checkMath(root) {
     const prose = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -258,12 +297,23 @@
     root.querySelectorAll('.katex [style*="var(--"]').forEach(n => bite.color(/var\(--([^)]*)\)/.exec(n.getAttribute('style'))[1]));
   }
 
-  // Every bite is laid out at one fixed size and scaled to the window, so it always looks as checked.
-  const fit = () => document.body.style.setProperty('--bite-scale', Math.min(innerWidth / document.body.offsetWidth, innerHeight / document.body.offsetHeight));
+  function fit() {
+    const k = Math.min(innerWidth, innerHeight) / SHORT;
+    Object.assign(document.body.style, { width: `${innerWidth / k}px`, height: `${innerHeight / k}px`, transform: `scale(${k})` });
+  }
+  const loaded = `${innerWidth} ${innerHeight}`;
+  let settle;
+  function onResize() {
+    fit();
+    clearTimeout(settle);
+    settle = setTimeout(() => {
+      if (`${innerWidth} ${innerHeight}` !== loaded && document.activeElement.type !== 'search') reload({});
+    }, 250);  // after the last of a window drag's events
+  }
 
   async function init() {
     fit();
-    window.addEventListener('resize', fit);
+    window.addEventListener('resize', onResize);
     const raw = document.querySelector('script[type^="text/"]:not([type="text/javascript"]), pre[data-lang]:not(.code)');
     if (raw) fail(`the build did not recognize this block: ${raw.outerHTML.slice(0, 80)}`);
     renderMathInElement(document.body, {
@@ -291,6 +341,8 @@
     if (dup) fail(`two beats share the link name "${dup}"`);
     makeBar();
     document.addEventListener('keydown', onKey);
+    document.addEventListener('touchstart', onTouchStart, { passive: true });
+    document.addEventListener('touchend', onTouchEnd, { passive: true });
     document.querySelectorAll('.bite-captions').forEach(box => box.addEventListener('click', () => {
       if (getSelection().isCollapsed) go(cur + 1);
     }));
@@ -301,9 +353,9 @@
     };
     window.addEventListener('hashchange', () => go(fromHash()));
     await Promise.all([...document.fonts].map(f => f.load()));  // layout is measured before text is first shown
-    // A switched page lands on the end state, and a loop keeps looping.
+    // A reloaded page lands on the end state, and a loop keeps looping.
     const first = fromHash();
-    go(first, { instant: !!asked && !bite.beats[first].caption.hasAttribute('data-loop') });
+    go(first, { instant: query.has('still') && !bite.beats[first].caption.hasAttribute('data-loop') });
     bite.ready = true;
   }
 
