@@ -8,16 +8,13 @@ import sys
 import traceback
 import warnings
 
-import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
 
-matplotlib.use("svg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
+from .colors import cycle
 
-from .colors import HARNESS  # noqa: E402
-
+plt.switch_backend("svg")  # before the first figure, which would start the Mac's window backend
 C = json.loads(sys.argv[1])
-CYCLE = [v for n, v in C.items() if n not in HARNESS and not n.startswith("wash")] or [C["ink"]]
 plt.rcParams.update({
     "svg.hashsalt": "bites",
     "font.family": ["STIXGeneral", "DejaVu Serif"],  # not cmr10: it draws _ < > | { } " as other characters
@@ -26,7 +23,7 @@ plt.rcParams.update({
     "font.size": 13,
     "axes.spines.top": False,
     "axes.spines.right": False,
-    "axes.prop_cycle": plt.cycler(color=CYCLE),
+    "axes.prop_cycle": plt.cycler(color=[C[n] for n in cycle(C)]),
     **dict.fromkeys(["axes.edgecolor", "axes.labelcolor", "xtick.color", "ytick.color", "text.color", "hatch.color",
                      "patch.edgecolor", "boxplot.boxprops.color",
                      "boxplot.whiskerprops.color", "boxplot.capprops.color", "boxplot.flierprops.markeredgecolor"], C["ink"]),
@@ -39,7 +36,6 @@ random.seed(0)
 np.random.seed(0)
 default_rng = np.random.default_rng
 np.random.default_rng = lambda seed=None: default_rng(0 if seed is None else seed)
-
 
 
 class Raise(logging.Handler):

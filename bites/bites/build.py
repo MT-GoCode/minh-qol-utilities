@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import RUNTIME, BiteError, code, colors, tikz
+from . import RUNTIME, BiteError, blank, code, colors, tikz
 from .check import check, grid
 
 # A block these patterns miss stays raw in the page, and the runtime fails on it.
@@ -20,7 +20,8 @@ BLOCK = re.compile(r"""<script\b[^>]*\btype=["']?text/(tikz|mpl)\b[^>]*>(.*?)</s
 TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 META = re.compile(r"""<meta\b[^>]*\bname=["']?tags\b[^>]*>""")
 CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
-COMPILERS = {"tikz": Path(tikz.__file__), "mpl": Path(__file__).with_name("mpl_runner.py")}
+# A compiled block is good until its text, the colors, this package or a locked dependency changes.
+SALT = b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py"))) + (RUNTIME.parent / "uv.lock").read_bytes()
 
 
 def _mpl(block: str, first_line: int, palette: dict[str, str]) -> list[tuple[str | None, str]]:
@@ -30,6 +31,9 @@ def _mpl(block: str, first_line: int, palette: dict[str, str]) -> list[tuple[str
     if "error" in out:
         raise BiteError(f"bite.html:{first_line + out['line'] - 1}: mpl: {out['error']}")
     return [tuple(f) for f in out["frames"]]
+
+
+COMPILERS = {"tikz": tikz.compile_tikz, "mpl": _mpl}
 
 
 def _svg(svg: str, prefix: str) -> str:
@@ -54,15 +58,15 @@ def _frames_html(frames: dict[str, list], prefix: str) -> str:
     return f'<div class="stage bite-frames">{inner}</div>'
 
 
+def _pre(tag: str, lang: str, raw: str, first_line: int) -> str:
+    tag = re.sub(r"""\bclass=(["'])""", r"class=\1code ", tag) if "class=" in tag else tag.replace("<pre", '<pre class="code"', 1)
+    return f"{tag.replace(chr(10), ' ')}{code.highlight(lang, raw, first_line)}</pre>"
+
+
 def _replace(path: Path, text: str) -> None:
     part = path.with_suffix(".part")
     part.write_text(text)
     os.replace(part, path)
-
-
-def _pre(tag: str, lang: str, raw: str, first_line: int) -> str:
-    tag = re.sub(r"""\bclass=(["'])""", r"class=\1code ", tag) if "class=" in tag else tag.replace("<pre", '<pre class="code"', 1)
-    return f"{tag}{code.highlight(lang, raw, first_line)}</pre>"
 
 
 def _sun(localtime: str) -> str:
@@ -86,49 +90,38 @@ def build(bite: Path) -> str:
     title = TITLE.search(src)
     if not title:
         raise BiteError("bite.html: needs a <title>")
-    meta_tag = META.search(src)
-    content = CONTENT.search(meta_tag.group()) if meta_tag else None
-    if meta_tag and not content:
-        raise BiteError('bite.html: the tags meta needs content="..."')
-    tags = content.group(2) if content else ""
+    tags = ""
+    if meta_tag := META.search(src):
+        content = CONTENT.search(meta_tag.group())
+        if not content:
+            raise BiteError('bite.html: the tags meta needs content="..."')
+        tags = content.group(2)
     out = bite / ".build"
     cache = out / "cache"
     cache.mkdir(parents=True, exist_ok=True)
+    line = lambda at: src.count("\n", 0, at) + 1
 
-    blocks = list(BLOCK.finditer(src))
-    jobs = {}
-    for m in blocks:
-        if m.group(1):
-            salt = COMPILERS[m.group(1)].read_bytes() + (RUNTIME.parent / "uv.lock").read_bytes()
-            key = hashlib.sha256(salt + json.dumps([palette, m.group(1), m.group(2)]).encode()).hexdigest()
-            jobs[m.start()] = (m.group(1), m.group(2), src.count("\n", 0, m.start(2)) + 1, key)
-    fresh = {k: j for k, j in jobs.items() if not (cache / f"{j[3]}.json").exists()}
+    blocks = [m for m in BLOCK.finditer(src) if m.group(1)]
+    files = {m.start(): cache / (hashlib.sha256(SALT + json.dumps([palette, *m.group(1, 2)]).encode()).hexdigest() + ".json")
+             for m in blocks}
+    # Reversed: of two equal blocks the first one is compiled, so an error names its line.
+    fresh = {files[m.start()]: m for m in reversed(blocks) if not files[m.start()].exists()}
     with ThreadPoolExecutor(max_workers=max(1, 2 * len(fresh))) as pool:
-        futures = {(k, mode): pool.submit(tikz.compile_tikz if kind == "tikz" else _mpl, body, line, palette[mode])
-                   for k, (kind, body, line, key) in fresh.items() for mode in colors.MODES}
-        for k in fresh:
-            frames = {mode: futures[k, mode].result() for mode in colors.MODES}
-            _replace(cache / f"{jobs[k][3]}.json", json.dumps(frames))
-    used = {f"{j[3]}.json" for j in jobs.values()}
-    for stale in cache.glob("*.json"):
-        if stale.name not in used:
-            stale.unlink()
+        runs = {(file, mode): pool.submit(COMPILERS[m.group(1)], m.group(2), line(m.start(2)), palette[mode])
+                for file, m in fresh.items() for mode in colors.MODES}
+        for file in fresh:
+            _replace(file, json.dumps({mode: runs[file, mode].result() for mode in colors.MODES}))
+    for stale in set(cache.iterdir()) - set(files.values()):
+        stale.unlink()
 
-    parts, pos = [], 0
-    for m in blocks:
-        parts.append(src[pos:m.start()])
+    def compiled(m: re.Match) -> str:
         if m.group(1):
-            key = jobs[m.start()][3]
-            parts.append(_frames_html(json.loads((cache / f"{key}.json").read_text()), f"f{m.start()}"))  # unique in the page, also for two equal blocks
+            new = _frames_html(json.loads(files[m.start()].read_text()), f"f{m.start()}")  # unique in the page, also for two equal blocks
         else:
-            parts.append(_pre(m.group(3), m.group(4), m.group(5), src.count("\n", 0, m.start(5)) + 1))
-        parts.append("\n" * m.group().count("\n"))  # keeps every later line at its bite.html line
-        pos = m.end()
-    parts.append(src[pos:])
-    page_src = "".join(parts)
-    blank = lambda m: "\n" * m.group().count("\n")
-    body = META.sub(blank, TITLE.sub(blank, page_src, count=1), count=1)
+            new = _pre(m.group(3), m.group(4), m.group(5), line(m.start(5)))
+        return new + blank(m)
 
+    body = META.sub(blank, TITLE.sub(blank, BLOCK.sub(compiled, src), count=1), count=1)
     fill = {
         "head": title.group(),
         "sun": _sun(os.path.realpath("/etc/localtime")),
@@ -150,24 +143,24 @@ def build(bite: Path) -> str:
         draft.unlink()
         raise
     os.replace(draft, index)
-    beats = list(shots)
+
     kept = out / "shots"
     kept.mkdir(exist_ok=True)
+    names = {b: b.replace("/", " ") for b in shots}
     before = {p.stem: p.read_bytes() for p in kept.glob("*.png")}
-    names = {b: b.replace("/", " ") for b in beats}
-    changed = [b for b in beats if before.get(names[b]) != shots[b]] or beats
+    changed = [b for b in shots if before.get(names[b]) != shots[b]] or list(shots)
     for old in kept.glob("*.png"):
         old.unlink()
-    for b in beats:
+    for b in shots:
         (kept / f"{names[b]}.png").write_bytes(shots[b])
     meta = {
         "title": html.unescape(title.group(1).strip()),
         "tags": [t.strip() for t in html.unescape(tags).split(",") if t.strip()],
-        "beats": beats,
+        "beats": list(shots),
         "built": time.time(),
     }
     _replace(out / "meta.json", json.dumps(meta, indent=1))
-    status = (f"built bite://{bite.stem} | {len(changed)} of {len(beats)} beats shown | {len(fresh)} blocks compiled, "
-              f"{len(jobs) - len(fresh)} cached | {time.time() - t0:.1f}s")
+    status = (f"built bite://{bite.stem} | {len(changed)} of {len(shots)} beats shown | {len(fresh)} blocks compiled, "
+              f"{len(blocks) - len(fresh)} cached | {time.time() - t0:.1f}s")
     grid([shots[b] for b in changed], status).save(out / "grid.png")
     return status

@@ -851,6 +851,7 @@ TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\
     ("<section data-concept='A'><script type='text/mpl'>\nax.set_title(r'$日$')\n</script>" + CAP + "</section>", "does not have a glyph"),
     ("<section data-concept='A'><script type='text/mpl'>\nax.set_title('a', fontfamily='Nope Sans')\n</script>" + CAP + "</section>", "Nope Sans"),
     (one("bite.tex(d3.select(stage).append('g').node(), 'x', 0, 0); beat('A'); beat('B');"), "takes the <svg> itself"),
+    ("<section data-concept='A'><pre\ndata-lang='python'>\na = 1\n</pre>" + CAP + "\n<script>\nfoo.bar();\n</script></section>", "bite.html:6: Can't find variable: foo"),
     ("<section data-concept='A'><script type='text/tikz'>\n\\begin{tikzpicture}\n\\node{a};\n\\end{tikzpicture}\n</script><figcaption data-beat='x'>a</figcaption></section>\n<script>\nlet y = 1;\nfoo( }\n</script>", "bite.html:8: Unexpected token"),
 ])
 def test_bad_page_fails_build(home, body, expect):

@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import BiteError, tex_bin
-from .colors import HARNESS
+from . import DATA, BiteError
+from .colors import cycle
 
 NEAR = re.compile(r"[ \t]*%+[ \t]*beat\b.*", re.I)
 MARKER = re.compile(r"[ \t]*%%[ \t]*beat:[ \t]*(.+?)[ \t]*")
@@ -37,6 +37,13 @@ MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 %PAGES%
 \end{document}
 """
+
+
+def _bin() -> Path:
+    found = sorted((DATA / "tinytex/TinyTeX/bin").glob("*/latex"))
+    if not found:
+        raise BiteError(f"TinyTeX is missing under {DATA}. Run bites/setup.sh.")
+    return found[0].parent
 
 
 def compile_tikz(block: str, first_line: int, palette: dict[str, str]) -> list[tuple[str | None, str]]:
@@ -69,7 +76,7 @@ def compile_tikz(block: str, first_line: int, palette: dict[str, str]) -> list[t
         for name, text in files.items():
             (d / f"{name}.tex").write_text(text)
         (d / "main.tex").write_text(MAIN.replace("%COLORS%", _colors(palette)).replace("%PAGES%", "\n".join(f"\\input{{{n}.tex}}" for n in files)))
-        bin_ = tex_bin()
+        bin_ = _bin()
         run = subprocess.run([bin_ / "latex", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
                              cwd=d, capture_output=True, text=True, errors="replace")
         if run.returncode:
@@ -87,9 +94,8 @@ def compile_tikz(block: str, first_line: int, palette: dict[str, str]) -> list[t
 
 def _colors(palette: dict[str, str]) -> str:
     define = "\n".join(f"\\definecolor{{{n}}}{{HTML}}{{{v[1:].upper()}}}" for n, v in palette.items())
-    cycle = [n for n in palette if n not in HARNESS and not n.startswith("wash")] or ["ink"]
-    cycle *= 2  # pgfplots strips the braces of a list with one entry and reads its options as entries
-    lines, bars = ",".join(f"{{color={n}}}" for n in cycle), ",".join(f"{{draw={n}, fill={n}}}" for n in cycle)
+    names = cycle(palette) * 2  # pgfplots strips the braces of a list with one entry and reads its options as entries
+    lines, bars = ",".join(f"{{color={n}}}" for n in names), ",".join(f"{{draw={n}, fill={n}}}" for n in names)
     return f"{define}\n\\pgfplotsset{{cycle list={{{lines}}}, bar cycle list/.style={{/pgfplots/cycle list={{{bars}}}}}}}"
 
 

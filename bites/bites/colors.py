@@ -3,7 +3,7 @@ import builtins
 import keyword
 import re
 
-from . import BiteError
+from . import BiteError, blank
 
 HARNESS = {"bg": ("#ffffff", "#000000"), "ink": ("#000000", "#ffffff"), "grid": ("#8c8c8c", "#737373")}
 MODES = ("light", "dark")
@@ -30,8 +30,14 @@ def contrast(a: str, b: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
-def _blank(m: re.Match) -> str:
-    return "\n" * m.group().count("\n")
+def _wash(name: str) -> bool:
+    """A wash is a pale fill: it needs no contrast, and no plot draws a line or a bar in it."""
+    return name.startswith("wash")
+
+
+def cycle(palette: dict[str, str]) -> list[str]:
+    """The names of the colors a plot takes in turn: the list in order, in every tool."""
+    return [n for n in palette if n not in HARNESS and not _wash(n)] or ["ink"]
 
 
 def parse(src: str) -> tuple[dict[str, dict[str, str]], str]:
@@ -51,11 +57,11 @@ def parse(src: str) -> tuple[dict[str, dict[str, str]], str]:
             for i, mode in enumerate(MODES):
                 value = palette[mode][name] = m.group(2 + i).lower()
                 ratio = contrast(value, palette[mode]["bg"])
-                if ratio < MIN_CONTRAST and not name.startswith("wash"):
+                if ratio < MIN_CONTRAST and not _wash(name):
                     fail(m.start(), f"--{name} is hard to see in {mode} mode: {value} has contrast {ratio:.1f} "
                                     f"against {palette[mode]['bg']}, the minimum is {MIN_CONTRAST}")
         body = lists[0]
-        src = src[:body.start()] + COLOR.sub(_blank, body.group()) + src[body.end():]
+        src = src[:body.start()] + COLOR.sub(blank, body.group()) + src[body.end():]
     spaces = lambda text: re.sub(r"[^\n]", " ", text)
     rest = CODE.sub(lambda m: m.group(1) + spaces(m.group(2)), src)
     rest = PROSE.sub(lambda m: m.group(1) or spaces(m.group()), rest)

@@ -73,5 +73,4 @@ def highlight(lang: str, raw: str, first_line: int) -> str:
         offset = end
     assert offset == len(code), "Pygments changed the code text; mark offsets would be wrong"
     lines.append("".join(cur))
-    body = "".join(f'<span class="line">{l or " "}</span>' for l in lines)
-    return body
+    return "".join(f'<span class="line">{l or " "}</span>' for l in lines)

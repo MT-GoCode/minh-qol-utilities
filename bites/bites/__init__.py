@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 HOME = Path(os.environ.get("BITES_HOME", Path.home() / "bites"))
@@ -11,8 +12,6 @@ class BiteError(Exception):
     """A problem in the bite source. The message names the bite.html line when one is known."""
 
 
-def tex_bin() -> Path:
-    found = sorted((DATA / "tinytex/TinyTeX/bin").glob("*/latex"))
-    if not found:
-        raise BiteError(f"TinyTeX is missing under {DATA}. Run bites/setup.sh.")
-    return found[0].parent
+def blank(m: re.Match) -> str:
+    """What stands in for a part that is cut out or replaced: its line breaks, so every later line keeps its bite.html line."""
+    return "\n" * m.group().count("\n")
