@@ -19,13 +19,14 @@ BLOCK = re.compile(r"""<script\b[^>]*\btype=["']?text/(tikz|mpl)\b[^>]*>(.*?)</s
                    r"""|(<pre\b[^>]*\bdata-lang=["']?([^"'\s>]+)[^>]*>)(.*?)</pre>""", re.S)
 TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 META = re.compile(r"""<meta\b[^>]*\bname=["']?tags\b[^>]*>""")
+FOR = re.compile(r"""\bdata-for=["']?(\w*)["']?""")
 CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
 # A compiled block is good until its text, the colors, this package or a locked dependency changes.
 SALT = b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py"))) + (RUNTIME.parent / "uv.lock").read_bytes()
 
 
-def _mpl(block: str, first_line: int, palette: dict[str, str]) -> list[tuple[str | None, str]]:
-    run = subprocess.run([sys.executable, "-P", "-m", "bites.mpl_runner", json.dumps(palette)], input=textwrap.dedent(block),
+def _mpl(block: str, first_line: int, palette: dict[str, str], orientation: str) -> list[tuple[str | None, str]]:
+    run = subprocess.run([sys.executable, "-P", "-m", "bites.mpl_runner", json.dumps(palette), orientation], input=textwrap.dedent(block),
                          capture_output=True, text=True, env={**os.environ, "PYTHONHASHSEED": "0"})
     out = json.loads(run.stdout) if run.stdout.strip() else {"error": run.stderr.strip(), "line": 1}
     if "error" in out:
@@ -47,15 +48,18 @@ def _svg(svg: str, prefix: str) -> str:
     return re.sub(r"(url\(#)", rf"\g<1>{prefix}-", svg).replace("\n", " ")
 
 
-def _frames_html(frames: dict[str, list], prefix: str) -> str:
-    """frames[mode] is the block's [beat name, svg] list. The page shows the svg of its mode."""
-    names = [n for n, _ in frames["light"]]
-    both = ["".join(f'<div class="mode-{mode}">{_svg(frames[mode][k][1], f"{prefix}-{mode}-{k}")}</div>'
-                    for mode in colors.MODES) for k in range(len(names))]
+def _frames_html(frames: dict[str, list], prefix: str, tag: str) -> str:
+    """frames[view] is the block's [beat name, svg] list. The page shows the svg of its view, and a block for one orientation holds only that one."""
+    only = FOR.search(tag)
+    names = [n for n, _ in next(iter(frames.values()))]
+    views = ["".join(f'<div class="view {mode}" data-for="{orientation}">{_svg(f[k][1], f"{prefix}-{mode}-{orientation}-{k}")}</div>'
+                     for (mode, orientation), f in ((v.split(), f) for v, f in frames.items()) if not only or only.group(1) == orientation)
+             for k in range(len(names))]
+    only = only.group() if only else ""
     if names[0] is None:
-        return f'<div class="stage bite-figure">{both[0]}</div>'
-    inner = "".join(f'<div data-beat="{html.escape(n)}">{s}</div>' for n, s in zip(names, both))
-    return f'<div class="stage bite-frames">{inner}</div>'
+        return f'<div class="stage bite-figure" {only}>{views[0]}</div>'
+    inner = "".join(f'<div data-beat="{html.escape(n)}">{s}</div>' for n, s in zip(names, views))
+    return f'<div class="stage bite-frames" {only}>{inner}</div>'
 
 
 def _pre(tag: str, lang: str, raw: str, first_line: int) -> str:
@@ -82,7 +86,8 @@ def _sun(localtime: str) -> str:
     return ",".join(str(degrees(s)) for s in re.findall(r"[+-]\d+", row[1]))
 
 
-def build(bite: Path) -> str:
+def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
+    """Builds and checks every view, and draws a grid of each view that mode and orientation ask for."""
     t0 = time.time()
     if not re.fullmatch(r"[a-z0-9-]+", bite.stem):
         raise BiteError(f"'{bite.stem}' cannot be a bite:// link. A slug is lowercase letters, digits and dashes")
@@ -106,17 +111,20 @@ def build(bite: Path) -> str:
              for m in blocks}
     # Reversed: of two equal blocks the first one is compiled, so an error names its line.
     fresh = {files[m.start()]: m for m in reversed(blocks) if not files[m.start()].exists()}
-    with ThreadPoolExecutor(max_workers=max(1, 2 * len(fresh))) as pool:
-        runs = {(file, mode): pool.submit(COMPILERS[m.group(1)], m.group(2), line(m.start(2)), palette[mode])
-                for file, m in fresh.items() for mode in colors.MODES}
-        for file in fresh:
-            _replace(file, json.dumps({mode: runs[file, mode].result() for mode in colors.MODES}))
+    with ThreadPoolExecutor(max_workers=max(1, len(colors.VIEWS) * len(fresh))) as pool:
+        runs = {(file, view): pool.submit(COMPILERS[m.group(1)], m.group(2), line(m.start(2)), palette[view[0]], view[1])
+                for file, m in fresh.items() for view in colors.VIEWS}
+        for file, m in fresh.items():
+            frames = {" ".join(view): runs[file, view].result() for view in colors.VIEWS}
+            if len({tuple(n for n, _ in f) for f in frames.values()}) > 1:
+                raise BiteError(f"bite.html:{line(m.start(2))}: the beats differ between landscape and portrait")
+            _replace(file, json.dumps(frames))
     for stale in set(cache.iterdir()) - set(files.values()):
         stale.unlink()
 
     def compiled(m: re.Match) -> str:
         if m.group(1):
-            new = _frames_html(json.loads(files[m.start()].read_text()), f"f{m.start()}")  # unique in the page, also for two equal blocks
+            new = _frames_html(json.loads(files[m.start()].read_text()), f"f{m.start()}", src[m.start():m.start(2)])  # unique in the page, also for two equal blocks
         else:
             new = _pre(m.group(3), m.group(4), m.group(5), line(m.start(5)))
         return new + blank(m)
@@ -138,29 +146,34 @@ def build(bite: Path) -> str:
     draft = bite / ".index.html"  # replaces the last good page only when it passes
     draft.write_text(page)
     try:
-        shots = check(draft, page[:page.rindex(body)].count("\n"))
+        sun, views = check(draft, page[:page.rindex(body)].count("\n"))
     except BiteError:
         draft.unlink()
         raise
     os.replace(draft, index)
 
-    kept = out / "shots"
-    kept.mkdir(exist_ok=True)
-    names = {b: b.replace("/", " ") for b in shots}
-    before = {p.stem: p.read_bytes() for p in kept.glob("*.png")}
-    changed = [b for b in shots if before.get(names[b]) != shots[b]] or list(shots)
-    for old in kept.glob("*.png"):
-        old.unlink()
-    for b in shots:
-        (kept / f"{names[b]}.png").write_bytes(shots[b])
+    modes = colors.MODES if mode == "both" else [sun if mode == "sun" else mode]
+    orientations = colors.ORIENTATIONS if orientation == "both" else [orientation]
+    beats, grids = list(views[colors.VIEWS[0]]), []
+    names = {b: b.replace("/", " ") for b in beats}
+    for view, shots in views.items():
+        kept = out / "shots" / " ".join(view)
+        kept.mkdir(parents=True, exist_ok=True)
+        before = {p.stem: p.read_bytes() for p in kept.glob("*.png")}
+        changed = [b for b in beats if before.get(names[b]) != shots[b]] or beats
+        for old in kept.glob("*.png"):
+            old.unlink()
+        for b in beats:
+            (kept / f"{names[b]}.png").write_bytes(shots[b])
+        if view[0] in modes and view[1] in orientations:
+            grids.append((f"{view[1]}, {view[0]} | {len(changed)} of {len(beats)} beats shown", view[1], [shots[b] for b in changed]))
     meta = {
         "title": html.unescape(title.group(1).strip()),
         "tags": [t.strip() for t in html.unescape(tags).split(",") if t.strip()],
-        "beats": list(shots),
+        "beats": beats,
         "built": time.time(),
     }
     _replace(out / "meta.json", json.dumps(meta, indent=1))
-    status = (f"built bite://{bite.stem} | {len(changed)} of {len(shots)} beats shown | {len(fresh)} blocks compiled, "
-              f"{len(blocks) - len(fresh)} cached | {time.time() - t0:.1f}s")
-    grid([shots[b] for b in changed], status).save(out / "grid.png")
-    return status
+    status = f"built bite://{bite.stem} | {len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached | {time.time() - t0:.1f}s"
+    grid(grids, status).save(out / "grid.png")
+    return "\n".join([status, *(label for label, *_ in grids)])

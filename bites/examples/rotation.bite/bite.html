@@ -16,12 +16,12 @@
   <figcaption data-beat="Basis">The standard basis: $\textcolor{ex}{\hat{x}}$, $\textcolor{ey}{\hat{y}}$ and $\textcolor{ez}{\hat{z}}$ are the columns of the identity matrix $I$.</figcaption>
   <figcaption data-beat="Rotate">$R_z(\theta)$ turns the space by $\theta = 60^\circ$ around $\textcolor{ez}{\hat{z}}$. The columns of $R_z$ are where $\textcolor{ex}{\hat{x}}$ and $\textcolor{ey}{\hat{y}}$ land.</figcaption>
   <script>
-  bite.scene(({ stage, beat }) => {
+  bite.scene(({ stage, beat, portrait }) => {
     const { Scene, PerspectiveCamera, WebGLRenderer, ArrowHelper, Vector3, Group, GridHelper, CSS2DRenderer, CSS2DObject, OrbitControls } = THREE;
     const w = stage.clientWidth, h = stage.clientHeight;
     const scene = new Scene();
     const camera = new PerspectiveCamera(40, w / h, 0.1, 100);
-    camera.position.set(3.2, 2.4, 3.6);
+    camera.position.set(3.2, 2.4, 3.6).multiplyScalar(portrait ? 1.7 : 1);
     const gl = new WebGLRenderer();
     gl.setPixelRatio(devicePixelRatio); gl.setSize(w, h);
     const labels = new CSS2DRenderer();

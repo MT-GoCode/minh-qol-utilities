@@ -23,6 +23,7 @@ MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.18}
 \usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,decorations.pathreplacing,patterns,shapes,3d}
+\newif\ifportrait\%ORIENTATION%
 %COLORS%
 \tikzset{every picture/.append style={color=ink, pattern color=ink,
   execute at begin picture={\pgfmathsetseed{1}\pgfsetinnerstrokecolor{bg}}}, help lines/.append style={color=grid}}
@@ -46,7 +47,7 @@ def _bin() -> Path:
     return found[0].parent
 
 
-def compile_tikz(block: str, first_line: int, palette: dict[str, str]) -> list[tuple[str | None, str]]:
+def compile_tikz(block: str, first_line: int, palette: dict[str, str], orientation: str) -> list[tuple[str | None, str]]:
     lines = block.split("\n")
     at = [[i for i, l in enumerate(lines) if tag in l] for tag in (BEGIN, END)]
     if [len(a) for a in at] != [1, 1]:
@@ -75,7 +76,7 @@ def compile_tikz(block: str, first_line: int, palette: dict[str, str]) -> list[t
         (d / "pre.tex").write_text("\n".join(lines[:begin]))
         for name, text in files.items():
             (d / f"{name}.tex").write_text(text)
-        (d / "main.tex").write_text(MAIN.replace("%COLORS%", _colors(palette)).replace("%PAGES%", "\n".join(f"\\input{{{n}.tex}}" for n in files)))
+        (d / "main.tex").write_text(MAIN.replace("%ORIENTATION%", "portraittrue" if orientation == "portrait" else "portraitfalse").replace("%COLORS%", _colors(palette)).replace("%PAGES%", "\n".join(f"\\input{{{n}.tex}}" for n in files)))
         bin_ = _bin()
         run = subprocess.run([bin_ / "latex", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
                              cwd=d, capture_output=True, text=True, errors="replace")

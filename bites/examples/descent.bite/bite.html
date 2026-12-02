@@ -26,9 +26,9 @@
   <figcaption data-beat="Step">One step moves against the gradient: $\theta \leftarrow \theta \textcolor{move}{- \eta \nabla f(\theta)}$ with $\eta = 0.1$.</figcaption>
   <figcaption data-beat="Converge">After twelve steps $y$ is almost $0$, but $x$ is still $-0.18$. Per step, $y$ shrinks by the factor $1 - 8\eta = 0.2$ and $x$ by only $1 - 2\eta = 0.8$.</figcaption>
   <script>
-  bite.scene(({ stage, beat }) => {
+  bite.scene(({ stage, beat, portrait }) => {
     const params = { steps: 0 };
-    const w = stage.clientWidth, h = stage.clientHeight, unit = Math.min(w / 7, h / 4);
+    const w = stage.clientWidth, h = stage.clientHeight, unit = Math.min(w / (portrait ? 6 : 7), h / 4);
     const px = ([x, y]) => [w / 2 + x * unit, h / 2 - y * unit];
     new p5(s => {
       s.setup = () => s.createCanvas(w, h);

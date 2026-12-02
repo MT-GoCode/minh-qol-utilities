@@ -7,7 +7,9 @@ from . import BiteError, blank
 
 HARNESS = {"bg": ("#ffffff", "#000000"), "ink": ("#000000", "#ffffff"), "grid": ("#8c8c8c", "#737373")}
 MODES = ("light", "dark")
-RESERVED = {*HARNESS, "np", "plt", "fig", "ax", "beat", *keyword.kwlist, *dir(builtins)}  # a name is also a Python variable
+ORIENTATIONS = {"landscape": (1280, 800), "portrait": (450, 800)}  # checked at 16:10 and 9:16, the runtime fills any window
+VIEWS = [(mode, orientation) for orientation in ORIENTATIONS for mode in MODES]
+RESERVED = {*HARNESS, "np", "plt", "fig", "ax", "beat", "portrait", *keyword.kwlist, *dir(builtins)}  # a name is also a Python variable
 MIN_CONTRAST = 3  # WCAG 2.1, 1.4.11: graphics against what is next to them
 
 STYLE = re.compile(r"<style\b.*?</style>", re.S)

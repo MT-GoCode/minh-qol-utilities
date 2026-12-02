@@ -22,7 +22,7 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
 
     override func makeWindowControllers() {
         let config = WKWebViewConfiguration()
-        config.userContentController.add(BeatListener(self), name: "bite")
+        for name in BeatListener.names { config.userContentController.add(BeatListener(self), name: name) }
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         let window = Bites.tab()
@@ -71,7 +71,7 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
     }
 
     override func close() {
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "bite")
+        for name in BeatListener.names { webView?.configuration.userContentController.removeScriptMessageHandler(forName: name) }
         super.close()
         Session.save()
     }
@@ -87,9 +87,11 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
 
 /// WKUserContentController keeps its handlers alive, so the document is held weakly here.
 private final class BeatListener: NSObject, WKScriptMessageHandler {
+    /// "bite" tells the beat on screen, "copy" is the bar's link button.
+    static let names = ["bite", "copy"]
     weak var doc: BiteDocument?
     init(_ doc: BiteDocument) { self.doc = doc }
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
-        doc?.beatChanged(message.body as! String)
+        if message.name == "copy" { doc?.copyBiteLink(nil) } else { doc?.beatChanged(message.body as! String) }
     }
 }
