@@ -26,4 +26,4 @@ packages = ["bites"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-n auto"
+addopts = "-n 6"  # measured: macOS starts WebKit processes almost one at a time, so more workers only wait

@@ -36,6 +36,11 @@ def bites(home: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([CLI, *args], capture_output=True, text=True, env=env)
 
 
+def build(home: Path, name: str) -> None:
+    r = bites(home, "build", name)
+    assert r.returncode == 0, r.stderr
+
+
 def copy(home: Path, name: str) -> Path:
     return Path(shutil.copytree(EXAMPLES / f"{name}.bite", home / f"{name}.bite"))
 
@@ -116,8 +121,7 @@ def built_page(home: Path, body: str):
     bite = home / "t.bite"
     bite.mkdir(exist_ok=True)
     (bite / "bite.html").write_text("<title>t</title>" + body)
-    r = bites(home, "build", "t")
-    assert r.returncode == 0, r.stderr
+    build(home, "t")
     return (bite / "index.html").read_text()
 
 
@@ -190,7 +194,7 @@ def test_defect_fails_build(home, name, find, replace, expect):
 @pytest.fixture
 def softmax_page(home):
     copy(home, "softmax")
-    assert bites(home, "build", "softmax").returncode == 0
+    build(home, "softmax")
     with sync_playwright() as p:
         browser = p.webkit.launch()
         page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -281,7 +285,7 @@ def test_code_marks_and_lines_are_addressable(softmax_page):
 
 def test_a_failed_build_keeps_the_last_good_page(home):
     bite = copy(home, "softmax")
-    assert bites(home, "build", "softmax").returncode == 0
+    build(home, "softmax")
     good = (bite / "index.html").read_text()
     src = bite / "bite.html"
     src.write_text(src.read_text().replace("const total =", "const total = nope +"))
@@ -329,7 +333,7 @@ def test_mpl_style_does_not_reach_other_svgs(home):
 
 def test_svg_labels_are_placed_with_the_real_fonts_on_first_load(home):
     copy(home, "softmax")
-    assert bites(home, "build", "softmax").returncode == 0
+    build(home, "softmax")
     with sync_playwright() as p:
         browser = p.webkit.launch()
         page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -401,7 +405,7 @@ def test_day_is_white_and_night_is_black(home, at, dark):
 @pytest.mark.parametrize("press", [lambda p: p.keyboard.press("D"), lambda p: p.click(".bite-moon")])
 def test_switching_mode_keeps_the_beat_at_its_end_state(home, press):
     copy(home, "softmax")
-    assert bites(home, "build", "softmax").returncode == 0
+    build(home, "softmax")
     page = on(home, "softmax")
     page.keyboard.press("End")
     press(page)
@@ -418,7 +422,7 @@ def test_switching_mode_keeps_the_beat_at_its_end_state(home, press):
 @pytest.mark.parametrize("mode, paper", [("light", (255, 255, 255)), ("dark", (0, 0, 0))])
 def test_every_tool_draws_clearly_in_both_modes(home, name, mode, paper):
     copy(home, name)
-    assert bites(home, "build", name).returncode == 0
+    build(home, name)
     page = on(home, name, mode)
     page.evaluate("bite.go(bite.beats.length - 1, { instant: true })")
     stage = shot(page).crop(STAGE)
@@ -712,6 +716,55 @@ def test_labels_follow_an_svg_that_the_scene_itself_makes_smaller(home):
     page.stop()
 
 
+def test_mpl_draws_the_characters_it_is_given(home):
+    text = lambda s: bare(f"ax.text(.1, .5, {s!r}, fontsize=40)").replace('data-concept="C"', f'data-concept="{"wrong" if "¡" in s else "right"}"')
+    built_page(home, text("a_b < c > d | {e} \"f\" \\") + text("a˙b ¡ c ¿ d — –e˝ ”f” “"))
+    right, wrong = shots(home)
+    assert ink(right) > 1000 and ImageChops.difference(right.crop(STAGE), wrong.crop(STAGE)).getbbox()
+
+
+@pytest.mark.parametrize("tween", ["{ scale: .5, x: 200 }", "{ rotation: 30 }", "{ attr: { viewBox: '100 50 320 200' } }"])
+def test_labels_follow_everything_that_happens_to_their_svg(home, tween):
+    built_page(home, one("const c = d3.select(stage).append('circle').attr('cx', 250).attr('cy', 150).attr('r', 9).node(); const l = bite.tex(stage, 'x', 250, 150); window.off = () => {"
+                         "const a = c.getBoundingClientRect(), b = l.getBoundingClientRect(); return Math.hypot(a.x + a.width / 2 - b.x - b.width / 2, a.y + a.height / 2 - b.y - b.height / 2); };"
+                         f"beat('A'); beat('B', t => t.to(stage, {tween}));"))
+    page = on(home)
+    page.evaluate("bite.go(1, { instant: true })")
+    page.wait_for_timeout(100)
+    assert page.evaluate("off()") < 1
+    page.stop()
+
+
+@pytest.mark.parametrize("hidden", ["stage", "stage.parentElement"])
+def test_labels_are_hidden_with_their_svg(home, hidden):
+    built_page(home, one(f"bite.tex(stage, 'x', 320, 200, {{ size: 90 }}); beat('A'); beat('B', t => t.from({hidden}, {{ opacity: 0, duration: 0.01 }}));"))
+    a, b = [ink(s.crop(STAGE)) for s in shots(home)]
+    assert a == 0 and b > 500
+
+
+def test_an_mpl_label_past_the_figure_edge_is_whole(home):
+    built_page(home, mpl("ax.set_xlabel('gggg', fontsize=90)"))
+    page = on(home)
+    bottom = page.evaluate("document.querySelector('.mode-light svg').getBoundingClientRect().bottom")
+    below = np.asarray(shot(page))[int(bottom) + 2:750]
+    page.stop()
+    assert (below < 100).all(axis=2).sum() > 2000  # the caption alone is a few dozen
+
+
+def test_p5_draws_the_beat_even_when_frames_come_early(home):
+    copy(home, "descent")
+    build(home, "descent")
+    page = on(home, "descent")
+    page.wait_for_timeout(200)
+    page.evaluate("bite.go(0, { instant: true })")
+    before = shot(page)
+    page.evaluate("(() => { const now = performance.now(); performance.now = () => now; })()")
+    page.evaluate("bite.go(1, { instant: true })")
+    after = shot(page)
+    page.stop()
+    assert ImageChops.difference(before.crop(STAGE), after.crop(STAGE)).getbbox()
+
+
 CAP = "<figcaption data-beat='x'>a</figcaption>"
 TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\n%s</script>"
 
@@ -784,12 +837,12 @@ def test_print_in_mpl_is_harmless(home):
     bite = copy(home, "sigmoid")
     src = bite / "bite.html"
     src.write_text(src.read_text().replace("x = np.linspace(-6, 6, 400)", "x = np.linspace(-6, 6, 400); print('hi')"))
-    assert bites(home, "build", "sigmoid").returncode == 0
+    build(home, "sigmoid")
 
 
 def test_ls_matches_all_words_and_open_needs_a_built_bite(home):
     copy(home, "softmax")
-    assert bites(home, "build", "softmax").returncode == 0
+    build(home, "softmax")
     assert "softmax" in bites(home, "ls", "softmax", "attention").stdout
     assert bites(home, "ls", "softmax", "zebra").stdout == ""
     r = bites(home, "open", "bite://missing#a/b")
@@ -859,7 +912,7 @@ def test_app_keeps_one_tab_per_bite_and_restores_tabs_in_order(app):
     home, launch, quit_app, send, session = app
     for name in ("softmax", "descent", "sigmoid"):
         copy(home / "bites", name)
-        assert bites(home / "bites", "build", name).returncode == 0
+        build(home / "bites", name)
     launch()
     links = []
     for name in ("softmax", "descent", "sigmoid"):
@@ -881,7 +934,7 @@ def test_a_link_that_launches_the_app_wins_over_the_restored_session(app):
     home, launch, quit_app, send, session = app
     for name in ("softmax", "descent"):
         copy(home / "bites", name)
-        assert bites(home / "bites", "build", name).returncode == 0
+        build(home / "bites", name)
     file = home / "Library/Application Support/Bites/session.json"
     file.parent.mkdir(parents=True)
     file.write_text(json.dumps(["bite://descent#descent/step", "bite://softmax#softmax/scores"]))

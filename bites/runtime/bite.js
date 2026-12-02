@@ -50,8 +50,8 @@
   };
   bite.texEl = (src, { display = false } = {}) => renderTex(src, display);
 
-  // Math for an <svg> lives in an HTML layer that follows the svg's screen transform, so (x, y)
-  // and font size are SVG user units. A <foreignObject> cannot do this: WebKit paints its content
+  // Math for an <svg> lives in an HTML layer that follows the svg on every frame, so (x, y)
+  // and font size are SVG user units, whatever moves, zooms or hides the svg. A <foreignObject> cannot do this: WebKit paints its content
   // without the viewBox scale.
   const layers = new Map();
   function svgLayer(svg) {
@@ -64,7 +64,12 @@
   }
   function place(svg) {
     const host = svg.closest('section'), m = svg.getScreenCTM(), h = host.getBoundingClientRect(), k = h.width / host.offsetWidth;
-    layers.get(svg).style.transform = `translate(${(m.e - h.left) / k}px, ${(m.f - h.top) / k}px) scale(${m.a / k})`;
+    let opacity = 1;
+    for (let n = svg; n !== host; n = n.parentElement) opacity *= getComputedStyle(n).opacity;
+    Object.assign(layers.get(svg).style, {
+      opacity, visibility: getComputedStyle(svg).visibility,
+      transform: `matrix(${[m.a, m.b, m.c, m.d, m.e - h.left, m.f - h.top].map(v => v / k)})`,
+    });
   }
 
   // A label centered on (x, y): SVG user units for an <svg> parent, CSS pixels for any other element.
@@ -119,6 +124,9 @@
     return { name, section, captions, beatNames: captions.map(c => c.dataset.beat), frames, tl: null };
   }
 
+  const placeLabels = () => layers.forEach((_, svg) => { if (svg.closest('section.on')) place(svg); });
+  gsap.ticker.add(placeLabels);
+
   const stageSize = c => [...c.section.querySelectorAll('.stage')].map(s => `${getComputedStyle(s).width} ${getComputedStyle(s).height}`).join();
 
   function buildTimeline(c) {
@@ -158,7 +166,6 @@
       fail(`concept "${c.name}": animation beats [${names.join(', ')}] do not match captions [${c.beatNames.join(', ')}]`);
     }
     checkMath(c.section);
-    layers.forEach((_, svg) => { if (c.section.contains(svg)) place(svg); });
     c.size = stageSize(c);
     c.tl = tl;
   }
@@ -186,6 +193,7 @@
     c.tl.pause().seek(start, false);
     if (instant) {
       c.tl.seek(end, false);
+      placeLabels();
       if (stageSize(c) !== c.size) fail(`in "${b.name}" the stage changes size, and labels and canvases do not. Hide things with opacity, not display`);
     }
     if (!instant) playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
@@ -303,6 +311,7 @@
     this.stroke(bite.color('ink'));
     this.fill(bite.color('ink'));
     this._renderer._strokeSet = false;  // p5 outlines text once a stroke is set
+    this.frameRate(1000);  // p5 skips a frame that comes early and then shows the beat before
     this.randomSeed(0);
     this.noiseSeed(0);
     return canvas;

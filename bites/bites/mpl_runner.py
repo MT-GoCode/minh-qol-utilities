@@ -19,7 +19,7 @@ C = json.loads(sys.argv[1])
 CYCLE = [v for n, v in C.items() if n not in HARNESS and not n.startswith("wash")] or [C["ink"]]
 plt.rcParams.update({
     "svg.hashsalt": "bites",
-    "font.family": ["cmr10", "DejaVu Serif"],  # cmr10 covers ASCII only
+    "font.family": ["STIXGeneral", "DejaVu Serif"],  # not cmr10: it draws _ < > | { } " as other characters
     "mathtext.fontset": "cm",
     "axes.formatter.use_mathtext": True,
     "font.size": 13,

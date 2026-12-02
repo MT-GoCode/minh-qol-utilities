@@ -25,7 +25,7 @@ COMPILERS = {"tikz": Path(tikz.__file__), "mpl": Path(__file__).with_name("mpl_r
 
 def _mpl(block: str, first_line: int, palette: dict[str, str]) -> list[tuple[str | None, str]]:
     run = subprocess.run([sys.executable, "-P", "-m", "bites.mpl_runner", json.dumps(palette)], input=textwrap.dedent(block),
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, env={**os.environ, "PYTHONHASHSEED": "0"})
     out = json.loads(run.stdout) if run.stdout.strip() else {"error": run.stderr.strip(), "line": 1}
     if "error" in out:
         raise BiteError(f"bite.html:{first_line + out['line'] - 1}: mpl: {out['error']}")
