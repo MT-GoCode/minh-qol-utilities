@@ -629,9 +629,9 @@ def test_p5_draws_the_beat_even_when_frames_come_early(home, browse):
         right.append(shot(page).crop(STAGE))
     assert ImageChops.difference(*right).getbbox()
     page.evaluate("""(() => {  // frames 2 ms apart, as on a loaded machine
-        const raf = window.requestAnimationFrame, start = performance.now();
-        let last, n = 0;
-        window.requestAnimationFrame = f => raf.call(window, t => { if (t !== last) { last = t; n++; } f(start + 2 * n); });
+        const raf = window.requestAnimationFrame;
+        let start, last, n = 0;  // from the first real frame on, so that time never runs back
+        window.requestAnimationFrame = f => raf.call(window, t => { start ??= t; if (t !== last) { last = t; n++; } f(start + 2 * n); });
     })()""")
     for k in range(6):
         page.evaluate("i => bite.go(i, { instant: true })", k % 2)
