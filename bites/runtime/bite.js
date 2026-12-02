@@ -6,8 +6,6 @@
   const el = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
   const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-  Math.random = d3.randomLcg(0);  // a bite draws the same in both modes and on every replay
-
   const bite = window.bite = { ready: false, error: null, beats: [] };
 
   // Day or night where the page was built, unless ?mode= says otherwise.
@@ -127,6 +125,7 @@
       tl.addLabel(name);
     };
     if (scenes.has(c.section)) {
+      Math.random.seed(concepts.indexOf(c) + 1);  // the same numbers whichever way the reader arrives
       scenes.get(c.section)({
         section: c.section, stage: c.section.querySelector('.stage:not(.bite-figure)'),
         // Each beat gets its own timeline, so GSAP positions ('<', 0) are relative to the beat.
@@ -287,24 +286,20 @@
     bite.ready = true;
   }
 
-  // Libraries draw black or white by default, and one of the modes hides it. Here the default is ink.
+  // Library defaults that one of the modes hides.
   const create = p5.prototype.createCanvas;
   p5.prototype.createCanvas = function (...args) {
     const canvas = create.apply(this, args);
     this.stroke(bite.color('ink'));
     this.fill(bite.color('ink'));
     this._renderer._strokeSet = false;  // p5 outlines text once a stroke is set
+    this.randomSeed(0);
+    this.noiseSeed(0);
     return canvas;
   };
   THREE.WebGLRenderer = class extends THREE.WebGLRenderer {
     constructor(options) { super({ antialias: true, alpha: true, ...options }); }
   };
-  ['MeshBasic', 'MeshLambert', 'MeshPhong', 'MeshStandard', 'MeshPhysical', 'MeshToon', 'LineBasic', 'LineDashed', 'Points', 'Sprite'].forEach(n => {
-    const name = `${n}Material`;
-    THREE[name] = class extends THREE[name] {
-      constructor(o = {}) { super(o.map || o.vertexColors ? o : { color: bite.color('ink'), ...o }); }
-    };
-  });
   THREE.GridHelper = class extends THREE.GridHelper {
     constructor(size, divisions, center = bite.color('grid'), lines = center) { super(size, divisions, center, lines); }
   };
@@ -321,7 +316,8 @@
     this._setProperty('mouseY', this.mouseY / k);
   };
 
-  document.addEventListener('DOMContentLoaded', () => init().catch(e => {
+  // 'load', because before it p5 puts off a sketch's setup.
+  window.addEventListener('load', () => init().catch(e => {
     showError(e.message);
     reportError(e);
   }));

@@ -18,6 +18,7 @@ from playwright.sync_api import sync_playwright
 
 from bites.build import _sun
 from bites.code import highlight
+from bites.colors import HARNESS, MODES
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 CLI = Path(sys.executable).with_name("bites")
@@ -431,59 +432,99 @@ def test_sun_is_at_the_time_zones_city():
     assert [float(v) for v in _sun("/x/zoneinfo/Asia/Ho_Chi_Minh").split(",")] == pytest.approx([10.75, 106.6667], abs=1e-3)
 
 
-@pytest.mark.parametrize("stage", ['<div class="stage"><svg viewBox="0 0 640 400"><rect width="640" height="400"/></svg></div>',
-                                   '<svg class="stage" viewBox="0 0 640 400"><rect width="640" height="400"/></svg>'])
-def test_every_svg_draws_in_ink_by_default(home, stage):
-    built_page(home, one("beat('A'); beat('B');", stage=stage))
-    for mode, want in (("light", (0, 0, 0)), ("dark", (255, 255, 255))):
-        page = on(home, mode=mode)
-        assert shot(page).getpixel((640, 300)) == want
-        page.stop()
-
-
 # ---------------------------------------------------------------- every tool against every way a mode can break it
 
 def svg(js): return one(js + "; beat('A'); beat('B');")
 def div(js): return one(js + "; beat('A'); beat('B');", stage='<div class="stage"></div>')
-def html(markup): return f"<section data-concept='C'>{markup}<figcaption data-beat='A'>a</figcaption></section>"
+def html(markup): return f'<section data-concept="C">{markup}<figcaption data-beat="A">a</figcaption></section>'
 def p5(draw): return div("new p5(s => { s.setup = () => s.createCanvas(600, 400); s.draw = () => { s.clear(); %s }; }, stage)" % draw)
+def canvas(js): return div("const c = document.createElement('canvas'); c.width = 600; c.height = 400; stage.append(c); const g = c.getContext('2d'); " + js)
 def mpl(code): return html("<script type='text/mpl'>\n%s\n</script>" % code)
+def bare(code): return mpl("ax.set_axis_off()\n" + code)
+def axes(code): return mpl("[s.set_visible(False) for s in ax.spines.values()]; ax.tick_params(length=0, labelbottom=False, labelleft=False)\n" + code)
 def tikz(code): return html("<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\n</script>" % code)
+def plot(options, code): return tikz("\\begin{axis}[axis line style={draw=none}, ticks=none, %s]\n%s\\end{axis}" % (options, code))
 def three(js): return div("""const gl = new THREE.WebGLRenderer(); gl.setSize(600, 400); stage.append(gl.domElement);
   const world = new THREE.Scene(), cam = new THREE.PerspectiveCamera(40, 1.5, 0.1, 100); cam.position.set(2, 2, 4); cam.lookAt(0, 0, 0);
   %s; gl.setAnimationLoop(() => gl.render(world, cam))""" % js)
-def canvas(js): return div("const c = document.createElement('canvas'); c.width = 600; c.height = 400; stage.append(c); const g = c.getContext('2d'); " + js)
 
 
-# What each tool draws when nobody picks a color. All of it must show in both modes.
+def batch(entries: dict[str, str]) -> str:
+    """One bite with a concept per entry."""
+    return LIST + "".join(body.replace('data-concept="C"', f'data-concept="{name}"') for name, body in entries.items())
+
+
+def beat_id(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()) + "/a"
+
+
+# What each tool draws when nobody picks a color, one thing at a time, and how many pixels of which color it must show.
 DEFAULTS = {
-    "svg shapes and text": svg("const s = d3.select(stage); s.append('rect').attr('width', 200).attr('height', 99); s.append('text').attr('x', 300).attr('y', 200).text('label')"),
-    "svg in a div": div("d3.select(stage).append('svg').attr('viewBox', '0 0 640 400').append('circle').attr('cx', 300).attr('cy', 200).attr('r', 90)"),
-    "svg axis": svg("d3.select(stage).append('g').attr('transform', 'translate(60,200)').call(d3.axisBottom(d3.scaleLinear([0, 9], [0, 500])))"),
-    "html": html("<div class='stage'><p>text</p><table border='1'><tr><td>a</td></tr></table><hr><a href='x'>link</a><mark>m</mark><ul><li>x</li></ul></div>"),
-    "controls": html("<div><input type='range'><input type='checkbox' checked><select><option>a</option></select><button>b</button></div>"),
-    "p5": p5("s.rect(50, 50, 90, 90); s.line(200, 50, 400, 300); s.textSize(40); s.text('label', 300, 100); s.point(9, 9); s.noFill(); s.circle(450, 250, 90)"),
-    "three materials": three("""[new THREE.MeshBasicMaterial(), new THREE.MeshStandardMaterial(), new THREE.MeshLambertMaterial(), new THREE.MeshPhongMaterial()]
-      .forEach((m, i) => { const b = new THREE.Mesh(new THREE.BoxGeometry(.5, .5, .5), m); b.position.x = i - 1.5; world.add(b); }); world.add(new THREE.AmbientLight(undefined, 3))"""),
-    "three lines and helpers": three("""world.add(new THREE.GridHelper(4, 4), new THREE.AxesHelper(2), new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 1),
-      new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1, 0, 0), new THREE.Vector3(1, 1, 0)]), new THREE.LineBasicMaterial()))"""),
-    "three vertex colors": three("""const g = new THREE.PlaneGeometry(2, 2); const c = new THREE.Color(bite.color('score'));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: 4 }, () => [c.r, c.g, c.b]).flat(), 3)); world.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true })))"""),
-    "latex": html("<p>$\\textcolor{score}{\\sqrt{\\frac{a}{b}}} + \\overbrace{x}^{\\text{\\textcolor{score}{n}}} + \\widehat{xyz} + \\cancel{z} + \\begin{cases}1\\\\2\\end{cases} \\boxed{x} \\begin{array}{c|c}a&b\\\\\\hline c&d\\end{array}$</p>"),
-    "latex labels": svg("bite.tex(stage, '\\\\sqrt{x}', 300, 200)"),
-    "code": html("<pre data-lang='python'>\n# comment\nclass A(B):\n    '''doc'''\n    def f(self, x: int = 3): return f'{x!r}' if x else None  # ⟦score:mark⟧\n?? $ err\n</pre>"),
-    "mpl lines": mpl("ax.plot([0, 1], label='a'); ax.plot([1, 0], label='b'); ax.legend(); ax.grid(True); ax.axhline(.5); ax.set_title('t'); ax.set_xlabel('x'); ax.annotate('n', (.5, .5), (.2, .8), arrowprops=dict(arrowstyle='->'))"),
-    "mpl filled": mpl("ax.bar([0, 1], [1, 2], hatch='//'); ax.errorbar([0, 1], [2, 3], yerr=.2); ax.boxplot([[1, 2, 3, 9]], positions=[3]); ax.violinplot([[1, 2, 3]], positions=[5]); ax.stem([6, 7], [1, 2]); ax.fill_between([8, 9], [1, 2])"),
-    "mpl 3d": mpl("plt.close(fig); a = plt.figure().add_subplot(projection='3d'); a.plot([0, 1], [0, 1], [0, 1]); a.bar3d([.2], [.2], [0], .2, .2, .5)"),
-    "mpl images": mpl("im = ax.imshow(np.random.default_rng().random((4, 4))); plt.colorbar(im); ax.contour([[0, 1], [1, 2]])"),
-    "mpl face is never painted": mpl("ax.set_facecolor('white'); fig.set_facecolor('white'); ax.plot([0, 1])"),
-    "mpl random": mpl("import random\nax.scatter(np.random.rand(30), np.random.default_rng().random(30)); ax.text(random.random(), random.random(), 'x')"),
-    "tikz": tikz(r"\node[draw] (a) {text $x<y$ and <>}; \node[circle, draw, right=of a] (b) {$\frac12$}; \draw[->, thick] (a) -- (b); \fill (0,2) circle (.4); \draw[dashed] (3,2) rectangle (5,3); \draw[decorate, decoration=brace] (0,-1) -- (3,-1); \fill[pattern=north east lines] (6,0) rectangle (8,2); \draw[help lines] (0,-4) grid (3,-2);"),
-    "pgfplots": tikz(r"\begin{axis}[grid=both, minor tick num=1, legend entries={a,b}, xlabel=$x$, ylabel=$y$, title=t]\addplot {x^2}; \addplot {x}; \end{axis}"),
-    "pgfplots bars": tikz(r"\begin{axis}[ybar, nodes near coords]\addplot coordinates {(1,2)(2,3)}; \addplot coordinates {(1,1)(2,4)};\end{axis}"),
-    "mpl heatmap from bg": mpl("from matplotlib.colors import LinearSegmentedColormap\nax.imshow([[0, .5, 1]], cmap=LinearSegmentedColormap.from_list('m', [bg, score]))"),
-    "d3 heatmap from bg": svg("d3.select(stage).selectAll('rect').data([0, .5, 1]).join('rect').attr('x', (d, i) => 100 * i).attr('width', 100).attr('height', 100).attr('fill', d3.interpolateRgb(bite.color('bg'), bite.color('score')))"),
-    "random js": div("new p5(s => { s.setup = () => { s.createCanvas(600, 400); s.noLoop(); }; s.draw = () => { for (let i = 0; i < 40; i++) s.circle(s.random(600), 400 * s.noise(i), 9); }; }, stage); d3.select(stage).append('svg').selectAll('circle').data(d3.range(20)).join('circle').attr('r', 5).attr('cx', () => Math.random() * 200).attr('cy', 20)"),
+    "page": {
+        "svg shape": (svg("d3.select(stage).append('rect').attr('width', 200).attr('height', 99)"), dict(ink=5000)),
+        "svg text": (svg("d3.select(stage).append('text').attr('x', 300).attr('y', 200).attr('font-size', 40).text('label')"), dict(ink=300)),
+        "svg in a div": (div("d3.select(stage).append('svg').attr('viewBox', '0 0 640 400').append('circle').attr('cx', 300).attr('cy', 200).attr('r', 90)"), dict(ink=5000)),
+        "svg axis": (svg("d3.select(stage).append('g').attr('transform', 'translate(60,200)').call(d3.axisBottom(d3.scaleLinear([0, 9], [0, 500])))"), dict(ink=300)),
+        "svg label": (svg("bite.tex(stage, '\\\\sqrt{x} + \\\\textcolor{score}{y}', 300, 200, { size: 60 })"), dict(ink=300, score=100)),
+        "html text": (html("<div class='stage'><p>text text text text</p></div>"), dict(ink=100)),
+        "html table": (html("<table border='1'><tr><td>a</td><td>b</td></tr></table>"), dict(ink=20)),
+        "html controls": (html("<div><input type='range'><input type='checkbox' checked><select><option>a</option></select><button>b</button><hr><a href='x'>l</a><mark>m</mark></div>"), {}),
+        "latex": (html("<p style='font-size:40px'>$\\textcolor{score}{\\sqrt{\\frac{a}{b}}} + \\overbrace{x}^{\\text{\\textcolor{score}{n}}} + \\widehat{xyz} + \\cancel{z} + \\begin{cases}1\\\\2\\end{cases} \\boxed{x} \\begin{array}{c|c}a&b\\\\\\hline c&d\\end{array}$</p>"), dict(ink=500, score=200)),
+        "code": (html("<pre data-lang='python'>\n# comment\nclass A(B):\n    '''doc'''\n    def f(self, x: int = 3): return f'{x!r}' if x else None  # ⟦score:mark⟧\n?? $ err\n</pre>"), dict(ink=100)),
+    },
+    "p5": {
+        "rect": (p5("s.rect(50, 50, 200, 200)"), dict(ink=30000)),
+        "line": (p5("s.line(50, 50, 400, 300)"), dict(ink=30)),
+        "text": (p5("s.textSize(60); s.text('label', 100, 200)"), dict(ink=500)),
+        "outline": (p5("s.noFill(); s.circle(300, 200, 200)"), dict(ink=200)),
+    },
+    "three": {
+        "grid": (three("world.add(new THREE.GridHelper(4, 4))"), dict(grid=300)),
+        "arrow": (three("world.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 2, undefined, .6, .6))"), dict(ink=200)),
+        "color": (three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ color: bite.color('score') })))"), dict(score=3000)),
+        "instances": (three("const m = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1); m.setMatrixAt(0, new THREE.Matrix4()); m.setColorAt(0, new THREE.Color(bite.color('score'))); world.add(m)"), dict(score=3000)),
+        "vertices": (three("""const g = new THREE.PlaneGeometry(2, 2), c = new THREE.Color(bite.color('score'));
+          g.setAttribute('color', new THREE.Float32BufferAttribute(Array(4).fill([c.r, c.g, c.b]).flat(), 3)); world.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true })))"""), dict(score=3000)),
+        "lit": (three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: bite.color('score') })), new THREE.AmbientLight('white', .6), new THREE.DirectionalLight('white', 3))"), {}),
+    },
+    "mpl": {
+        "frame": (mpl("ax.set_xticks([]); ax.set_yticks([])"), dict(ink=500)),
+        "ticks": (mpl("[s.set_visible(False) for s in ax.spines.values()]; ax.tick_params(labelbottom=False, labelleft=False, length=20, width=3)"), dict(ink=300)),
+        "tick labels": (mpl("[s.set_visible(False) for s in ax.spines.values()]; ax.tick_params(length=0)"), dict(ink=300)),
+        "axis label": (axes("ax.set_xlabel('label', fontsize=40)"), dict(ink=300)),
+        "title": (bare("ax.set_title('title', fontsize=40)"), dict(ink=300)),
+        "grid": (axes("ax.grid(True, lw=2)"), dict(grid=500)),
+        "legend": (bare("ax.plot([], [], label='label'); ax.legend(fontsize=40, framealpha=1)"), dict(ink=300, grid=100, score=50)),
+        "cycle": (bare("ax.plot([0, 1], lw=5)"), dict(score=1500)),
+        "bars": (bare("ax.bar([0], [1])"), dict(score=20000)),
+        "hatch": (bare("ax.bar([0], [1], fill=False, hatch='//')"), dict(ink=500)),
+        "arrow": (bare("ax.annotate('', (.9, .9), (.1, .1), arrowprops=dict(arrowstyle='->', lw=4))"), dict(ink=500)),
+        "box plot": (bare("ax.boxplot([[1, 2, 3, 9]], widths=.8, boxprops=dict(lw=3), whiskerprops=dict(lw=3))"), dict(ink=300)),
+        "3d axes": (mpl("plt.close(fig); a = plt.figure(figsize=(8, 4.5)).add_subplot(projection='3d'); a.plot([0, 1], [0, 1], [0, 1], lw=4)"), dict(ink=100, score=200)),
+        "face is never painted": (mpl("ax.set_facecolor('white'); fig.set_facecolor('white'); ax.plot([0, 1], lw=5)"), dict(score=1000, ink=300)),
+        "image": (mpl("plt.colorbar(ax.imshow(np.random.default_rng().random((4, 4))))"), dict(ink=200)),
+    },
+    "tikz": {
+        "text": (tikz(r"\node {$x<y$ and <>};"), dict(ink=500)),
+        "line": (tikz(r"\draw[->, thick] (0,0) -- (4,2);"), dict(ink=300)),
+        "fill": (tikz(r"\fill (0,0) circle (2);"), dict(ink=30000)),
+        "pattern": (tikz(r"\fill[pattern=north east lines] (0,0) rectangle (4,2);"), dict(ink=500)),
+        "help lines": (tikz(r"\draw[help lines] (0,0) grid (3,2);"), dict(grid=300)),
+        "brace": (tikz(r"\draw[decorate, decoration={brace, amplitude=10pt}] (0,0) -- (3,0);"), dict(ink=100)),
+        "plot frame": (tikz(r"\begin{axis}[ticks=none]\end{axis}"), dict(ink=500)),
+        "plot ticks": (tikz(r"\begin{axis}[axis line style={draw=none}, yticklabels={}, xticklabels={}, major tick length=10pt, tick style={very thick}]\addplot[draw=none] {x};\end{axis}"), dict(ink=100)),
+        "plot labels": (plot("xlabel=$x$ and label", r"\addplot[draw=none] {x};"), dict(ink=100)),
+        "plot grid": (tikz(r"\begin{axis}[grid=major, axis line style={draw=none}, yticklabels={}, xticklabels={}, major tick length=0pt]\addplot[draw=none] {x};\end{axis}"), dict(grid=300)),
+        "plot legend": (plot("legend entries={a}", r"\addplot {x};"), dict(grid=100, score=100)),
+        "plot bars": (plot("ybar", r"\addplot coordinates {(1,2)(2,3)};"), dict(score=800)),
+    },
+    "tints": {
+        "ramp": (svg("d3.select(stage).selectAll('rect').data(d3.range(0, 1, .005)).join('rect').attr('x', d => d * 600).attr('width', 4).attr('height', 99).attr('fill', d3.interpolateRgb(bite.color('bg'), bite.color('score')))"), dict(score=500)),
+        "opacity": (svg("d3.range(0, 1, .02).forEach((o, i) => d3.select(stage).append('rect').attr('x', 12 * i).attr('width', 9).attr('height', 99).attr('fill', bite.color('score')).attr('fill-opacity', o))"), {}),
+        "wash": (svg("d3.select(stage).append('rect').attr('width', 99).attr('height', 99).attr('fill', bite.color('washy'))"), {}),
+        "tikz tint": (tikz("\n".join(rf"\fill[score!{t}!bg] ({t / 10},0) rectangle ({t / 10 + .4},2);" for t in range(1, 60, 4))), {}),
+        "mpl surface": (bare("from matplotlib.colors import LinearSegmentedColormap as L\ng = np.linspace(-3, 3, 80); X, Y = np.meshgrid(g, g)\nax.imshow(np.exp(-X**2 - Y**2), cmap=L.from_list('m', [bg, score]))"), dict(score=100)),
+    },
 }
 
 # The same mistake in each tool: a color that only one mode's background shows. Each must fail the build.
@@ -492,15 +533,15 @@ LOST = {
     "svg white line": svg("d3.select(stage).append('line').attr('x2', 600).attr('y2', 300).attr('stroke', 'white')"),
     "html black text": html("<p style='color:black'>text</p>"),
     "html white box": html("<div style='background:white;width:99px;height:99px'></div>"),
-    "css background": "<style>body { background: white; }</style>" + html("<p>a</p>"),
     "p5 white": p5("s.fill(255); s.noStroke(); s.rect(50, 50, 90, 90)"),
     "p5 background": p5("s.background(255)"),
     "canvas default": canvas("g.fillRect(9, 9, 99, 99)"),
-    "three white": three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ color: 'white' })))"),
+    "three white": three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()))"),
     "three background": three("world.background = new THREE.Color('black')"),
+    "three unlit": three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: bite.color('score') })))"),
     "mpl black": mpl("ax.plot([0, 1], color='k')"),
-    "mpl quiver": mpl("ax.axis('off'); ax.quiver([0, 1], [0, 1], [1, 1], [1, 0])"),
-    "mpl table": mpl("ax.axis('off'); ax.table([['a', 'b']], loc='center')"),
+    "mpl quiver": bare("ax.quiver([0, 1], [0, 1], [1, 1], [1, 0])"),
+    "mpl table": bare("ax.table([['a', 'b']], loc='center')"),
     "mpl gray image": mpl("ax.imshow([[0, 1]], cmap='gray')"),
     "tikz black": tikz(r"\draw[black] (0,0) -- (3,2);"),
     "tikz white fill": tikz(r"\fill[white] (0,0) rectangle (3,2); \node {a};"),
@@ -508,18 +549,70 @@ LOST = {
 }
 
 
-@pytest.mark.parametrize("body", DEFAULTS.values(), ids=DEFAULTS)
-def test_every_default_shows_in_both_modes(home, body):
-    built_page(home, LIST + body)
+@pytest.mark.parametrize("tool", DEFAULTS)
+def test_every_default_shows_in_both_modes(home, tool):
+    built_page(home, batch({name: body for name, (body, _) in DEFAULTS[tool].items()}))
+    for i, mode in enumerate(MODES):
+        colors = {n: pair[i] for n, pair in HARNESS.items()} | {"score": ("#3f5f9e", "#8ab4f0")[i]}
+        page = on(home, mode=mode)
+        for name, (_, expected) in DEFAULTS[tool].items():
+            page.evaluate("id => bite.go(bite.beats.findIndex(b => b.id === id), { instant: true })", beat_id(name))
+            stage = np.asarray(shot(page).crop(STAGE)).astype(int)
+            for color, least in expected.items():
+                want = [int(colors[color][k:k + 2], 16) for k in (1, 3, 5)]
+                assert (abs(stage - want).max(axis=2) < 40).sum() >= least, f"{tool} {name} in {mode}: {color}"
+        page.stop()
 
 
-@pytest.mark.parametrize("body", LOST.values(), ids=LOST)
-def test_a_color_only_one_mode_shows_fails_the_build(home, body):
+def test_a_color_only_one_mode_shows_fails_the_build(home):
     bite = home / "t.bite"
     bite.mkdir()
-    (bite / "bite.html").write_text("<title>t</title>" + LIST + body)
+    (bite / "bite.html").write_text("<title>t</title>" + batch(LOST))
     r = bites(home, "build", "t")
-    assert r.returncode != 0 and "mode and not in" in r.stderr, r.stderr
+    assert r.returncode != 0
+    assert [name for name in LOST if f"{beat_id(name)}: something drawn" not in r.stderr] == []
+
+
+def test_a_page_background_fails_the_build(home):
+    bite = home / "t.bite"
+    bite.mkdir()
+    (bite / "bite.html").write_text("<title>t</title><style>body { background: white; }</style>" + html("<p>a</p>"))
+    r = bites(home, "build", "t")
+    assert r.returncode != 0 and "mode and not in" in r.stderr
+
+
+def test_a_tikz_double_line_has_a_gap_in_both_modes(home):
+    built_page(home, tikz(r"\draw[double, double distance=20pt, line width=5pt] (0,0) -- (8,0);"))
+    for mode, paper in (("light", (255, 255, 255)), ("dark", (0, 0, 0))):
+        page = on(home, mode=mode)
+        assert shot(page).getpixel((640, 311)) == paper
+        page.stop()
+
+
+def test_random_numbers_do_not_depend_on_how_the_reader_arrives(home):
+    dots = "const r = d3.randomNormal(300, 80); d3.select(stage).append('svg').attr('viewBox', '0 0 640 400').selectAll('circle').data(d3.shuffle(d3.range(40))).join('circle').attr('r', 5).attr('cx', () => r()).attr('cy', d => Math.random() * 400)"
+    noise = "new p5(s => { s.setup = () => { s.createCanvas(600, 400); s.noLoop(); }; s.draw = () => { for (let i = 0; i < 40; i++) s.circle(s.random(600), 400 * s.noise(i), 9); }; }, stage)"
+    built_page(home, batch({"one": div(dots), "two": div(dots), "three": div(noise)}))
+    page = on(home)
+    in_order = []
+    for i in range(6):
+        page.evaluate("i => bite.go(i, { instant: true })", i)
+        in_order.append(shot(page))
+    for i in (2, 4):
+        page.goto((home / "t.bite/index.html").as_uri() + "?mode=light#" + page.evaluate("i => bite.beats[i].id", i))
+        page.reload()
+        page.wait_for_function("bite.ready")
+        page.evaluate("i => bite.go(i, { instant: true })", i)
+        assert ImageChops.difference(in_order[i], shot(page)).getbbox() is None
+    assert ImageChops.difference(in_order[0].crop(STAGE), in_order[2].crop(STAGE)).getbbox()
+    page.stop()
+
+
+def test_random_tikz_points_stay_where_they_are_from_beat_to_beat(home):
+    built_page(home, '<section data-concept="C"><script type="text/tikz">\n\\begin{tikzpicture}\n\\foreach \\i in {1,...,20} \\fill (8*rnd,4*rnd) circle (.1);\n%% beat: A\n\\draw (0,-1) -- (1,-1);\n%% beat: B\n\\draw (2,-1) -- (3,-1);\n\\end{tikzpicture}</script>'
+                     '<figcaption data-beat="A">a</figcaption><figcaption data-beat="B">a</figcaption></section>')
+    a, b = [s.crop((0, 0, 1280, 450)) for s in shots(home)]
+    assert ImageChops.difference(a, b).getbbox() is None and ink(a) > 1000
 
 
 def test_stretchy_latex_takes_its_color(home):
@@ -556,14 +649,6 @@ def test_color_names_reach_latex_js_p5_tikz_and_mpl(home):
         page.evaluate("bite.go(0)")
         assert page.evaluate("getComputedStyle([...document.querySelectorAll('figcaption.on .katex-html .mord')].find(n => n.textContent === 'x')).color") == f"rgb{rgb}"
         page.stop()
-
-
-def test_p5_draws_in_ink_by_default(home):
-    built_page(home, one("new p5(s => { s.setup = () => s.createCanvas(400, 300); s.draw = () => s.rect(50, 50, 200, 200); }, stage); beat('A'); beat('B');", stage='<div class="stage"></div>'))
-    page = on(home, mode="dark")
-    page.wait_for_timeout(100)
-    assert sum(px == (255, 255, 255) for px in pixels(shot(page).crop(STAGE))) > 30000
-    page.stop()
 
 
 def test_a_loop_beat_repeats_until_left(home):

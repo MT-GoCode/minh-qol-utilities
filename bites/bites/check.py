@@ -17,7 +17,10 @@ from .colors import HARNESS, MODES
 VIEW = {"width": 1280, "height": 800}  # the runtime's fixed page size (bite.css)
 COLS, TILE, GAP, STRIP = 3, (640, 400), 8, 32
 # Measured over every tool: antialiasing alone differs between the modes by at most 8 levels and 1 px.
-LEVELS, REACH = 8, 2
+SEEN, REACH = 8, 2
+# A tint is as strong as its color. A 3:1 color is at least 89 levels from black and 106 from white (#595959, #959595),
+# so a tint at 8 levels in one mode is at most 8 * 255 / 89 = 23 in the other.
+CLEAR = 23
 
 
 def check(index: Path, offset: int) -> dict[str, bytes]:
@@ -75,17 +78,18 @@ def check(index: Path, offset: int) -> dict[str, bytes]:
     return shots
 
 
-def _visible(png: bytes, mode: str) -> Image.Image:
+def _over(png: bytes, mode: str, levels: int) -> Image.Image:
     img = Image.open(io.BytesIO(png)).convert("RGB")
     r, g, b = ImageChops.difference(img, Image.new("RGB", img.size, HARNESS["bg"][MODES.index(mode)])).split()
-    return ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > LEVELS else 0)
+    return ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > levels else 0)
 
 
 def _lost(beat: str, a: str, b: str, png_a: bytes, png_b: bytes) -> str | None:
-    near_b = _visible(png_b, b).filter(ImageFilter.MaxFilter(2 * REACH + 1))
-    box = ImageChops.subtract(_visible(png_a, a), near_b).getbbox()
+    near_b = _over(png_b, b, SEEN).filter(ImageFilter.MaxFilter(2 * REACH + 1))
+    box = ImageChops.subtract(_over(png_a, a, CLEAR), near_b).getbbox()
     return box and (f"{beat}: something drawn at x {box[0]} to {box[2]}, y {box[1]} to {box[3]} shows in {a} mode and not in "
-                    f"{b} mode. Draw it in a color of the list, ink or grid, and only from the timeline")
+                    f"{b} mode. Its color there is the background's (a color from outside the list, an unlit face), "
+                    f"or it is drawn by a clock or an unseeded random number")
 
 
 def grid(shots: list[bytes], status: str) -> Image.Image:

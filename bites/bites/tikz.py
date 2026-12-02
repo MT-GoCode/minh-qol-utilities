@@ -24,7 +24,8 @@ MAIN = r"""\def\pgfsysdriver{pgfsys-dvisvgm.def}
 \pgfplotsset{compat=1.18}
 \usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,decorations.pathreplacing,patterns,shapes,3d}
 %COLORS%
-\tikzset{every picture/.append style={color=ink, pattern color=ink}, help lines/.append style={color=grid}}
+\tikzset{every picture/.append style={color=ink, pattern color=ink,
+  execute at begin picture={\pgfmathsetseed{1}\pgfsetinnerstrokecolor{bg}}}, help lines/.append style={color=grid}}
 \pgfplotsset{every axis/.append style={grid style={draw=grid}, major grid style={draw=grid}, minor grid style={draw=grid},
   every tick/.append style={draw=ink}, legend style={fill=bg, draw=grid}}}
 \makeatletter

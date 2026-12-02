@@ -37,7 +37,7 @@ plt.rcParams.update({
 random.seed(0)
 np.random.seed(0)
 default_rng = np.random.default_rng
-np.random.default_rng = lambda seed=0: default_rng(seed)
+np.random.default_rng = lambda seed=None: default_rng(0 if seed is None else seed)
 
 warnings.filterwarnings("error", message="Glyph")  # a missing glyph draws as an empty box
 frames: list[list] = []
