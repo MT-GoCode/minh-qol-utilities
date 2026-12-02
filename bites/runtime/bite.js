@@ -4,18 +4,19 @@
   const slug = s => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const fail = msg => { throw new Error(`bite: ${msg}`); };
   const el = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
-  const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const root = document.documentElement;
 
   const bite = window.bite = { ready: false, error: null, beats: [] };
 
   // Day or night where the page was built, unless ?mode= says otherwise.
   const asked = new URLSearchParams(location.search).get('mode');
-  const dark = asked ? asked === 'dark' : SunCalc.getPosition(new Date(), ...document.documentElement.dataset.sun.split(',').map(Number)).altitude < 0;
-  document.documentElement.classList.toggle('dark', dark);
+  const dark = asked ? asked === 'dark' : SunCalc.getPosition(new Date(), ...root.dataset.sun.split(',').map(Number)).altitude < 0;
+  root.classList.toggle('dark', dark);
   // A reload recolors everything, canvases included.
   const switchMode = () => location.replace(`?mode=${dark ? 'light' : 'dark'}${location.hash}`);
 
-  bite.color = name => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim() || fail(`no color named "${name}"`);
+  const listed = name => getComputedStyle(root).getPropertyValue(`--${name}`).trim();
+  bite.color = name => listed(name) || fail(`no color named "${name}"`);
 
   const showError = msg => {
     if (bite.error) return;
@@ -25,7 +26,7 @@
   window.addEventListener('error', e => showError(e.message));
 
   bite.scene = fn => {
-    const section = document.currentScript && document.currentScript.closest('section');
+    const section = document.currentScript?.closest('section');
     if (!section) fail('bite.scene must run from a <script> inside a <section>');
     if (scenes.has(section)) fail(`concept "${section.dataset.concept}" has two bite.scene calls`);
     scenes.set(section, fn);
@@ -50,9 +51,9 @@
   };
   bite.texEl = (src, { display = false } = {}) => renderTex(src, display);
 
-  // Math for an <svg> lives in an HTML layer that follows the svg on every frame, so (x, y)
-  // and font size are SVG user units, whatever moves, zooms or hides the svg. A <foreignObject> cannot do this: WebKit paints its content
-  // without the viewBox scale.
+  // Math for an <svg> lives in an HTML layer that follows the svg on every frame, so (x, y) and font size are
+  // SVG user units, whatever moves, zooms or hides the svg. A <foreignObject> cannot do this: WebKit paints
+  // its content without the viewBox scale.
   const layers = new Map();
   function svgLayer(svg) {
     if (!layers.has(svg)) {
@@ -164,7 +165,7 @@
     } else {
       c.beatNames.forEach(mark);
     }
-    if (!sameList(names, c.beatNames)) {
+    if (JSON.stringify(names) !== JSON.stringify(c.beatNames)) {
       fail(`concept "${c.name}": animation beats [${names.join(', ')}] do not match captions [${c.beatNames.join(', ')}]`);
     }
     if (c.section.querySelector('svg canvas')) fail(`concept "${c.name}": a canvas is inside an <svg>, which shows none. Use <div class="stage">`);
@@ -173,7 +174,7 @@
     c.tl = tl;
   }
 
-  let cur = -1, shown = null, playing = null, bar, jump;
+  let cur = -1, shown = null, playing = null, title, jump;
 
   function go(i, { instant = false } = {}) {
     i = Math.max(0, Math.min(bite.beats.length - 1, i));
@@ -198,14 +199,15 @@
       c.tl.seek(end, false);
       placeLabels();
       if (stageSize(c) !== c.size) fail(`in "${b.name}" the stage changes size, and labels and canvases do not. Hide things with opacity, not display`);
+    } else {
+      playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
     }
-    if (!instant) playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
     cur = i;
-    bar.title.replaceChildren(`${c.name} · ${b.name} `, el('span', '', `${i + 1}/${bite.beats.length}`));
+    title.replaceChildren(`${c.name} · ${b.name} `, el('span', '', `${i + 1}/${bite.beats.length}`));
     if (shown === b.id) return;  // WebKit allows 100 replaceState calls per 10 s
     shown = b.id;
     history.replaceState(null, '', `#${b.id}`);
-    if (window.webkit && window.webkit.messageHandlers.bite) window.webkit.messageHandlers.bite.postMessage(b.id);
+    window.webkit?.messageHandlers.bite?.postMessage(b.id);
   }
   bite.go = go;
 
@@ -213,7 +215,7 @@
     const nav = el('nav', 'bite-bar');
     const btn = (cls, text, on) => { const b = el('button', cls, text); b.addEventListener('click', on); nav.append(b); return b; };
     btn('bite-prev', '‹', () => go(cur - 1));
-    const title = btn('bite-title', '', () => toggleJump());
+    title = btn('bite-title', '', () => toggleJump());
     btn('bite-next', '›', () => go(cur + 1));
     btn('bite-replay', '↻', () => go(cur));
     btn('bite-moon', '☾', switchMode);
@@ -228,7 +230,6 @@
       });
     });
     document.body.append(jump);
-    return { title };
   }
   const toggleJump = (show = !jump.classList.contains('on')) => jump.classList.toggle('on', show);
 
@@ -258,7 +259,7 @@
   }
 
   // Every bite is laid out at one fixed size and scaled to the window, so it always looks as checked.
-  const fit = () => document.body.style.setProperty('--bite-scale', Math.min(innerWidth / 1280, innerHeight / 800));
+  const fit = () => document.body.style.setProperty('--bite-scale', Math.min(innerWidth / document.body.offsetWidth, innerHeight / document.body.offsetHeight));
 
   async function init() {
     fit();
@@ -275,8 +276,7 @@
     checkColors(document.body);
     // A mark named like a color takes that color. A hex with alpha, because GSAP cannot tween color-mix().
     document.querySelectorAll('pre.code .mark').forEach(m => {
-      const own = getComputedStyle(document.documentElement).getPropertyValue(`--${m.dataset.mark}`).trim();
-      m.style.backgroundColor = `${own || bite.color('ink')}33`;
+      m.style.backgroundColor = `${listed(m.dataset.mark) || bite.color('ink')}33`;
     });
     const sections = [...document.querySelectorAll('body > section')];
     if (!sections.length) fail('a bite needs at least one <section data-concept="...">');
@@ -289,7 +289,7 @@
     const ids = bite.beats.map(b => b.id);
     const dup = ids.find((id, k) => ids.indexOf(id) !== k);
     if (dup) fail(`two beats share the link name "${dup}"`);
-    bar = makeBar();
+    makeBar();
     document.addEventListener('keydown', onKey);
     document.querySelectorAll('.bite-captions').forEach(box => box.addEventListener('click', () => {
       if (getSelection().isCollapsed) go(cur + 1);
