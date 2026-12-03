@@ -27,6 +27,10 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
         webView.navigationDelegate = self
         let window = Bites.tab()
         window.contentView = webView
+        window.closing = { [weak self] place in
+            guard let self, !Session.frozen else { return }
+            Session.closed.append((URL(string: Bites.link(fileURL!, beat: beat))!, place))
+        }
         window.setFrameAutosaveName("Bites")
         addWindowController(NSWindowController(window: window))
         titleObservation = webView.observe(\.title) { [weak self] _, _ in

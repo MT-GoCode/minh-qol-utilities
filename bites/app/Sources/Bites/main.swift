@@ -19,8 +19,8 @@ enum Bites {
     }
 
     /// An empty window that joins the one tab group.
-    static func tab() -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 840),
+    static func tab() -> Tab {
+        let window = Tab(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 840),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.tabbingMode = .preferred
@@ -57,11 +57,23 @@ enum Bites {
     }
 }
 
+/// A window of the one tab group. It tells its place as it closes: by its willClose it has left the group.
+final class Tab: NSWindow {
+    var closing: (_ place: Int) -> Void = { _ in }
+
+    override func close() {
+        if let place = tabGroup?.windows.firstIndex(of: self) { closing(place) }
+        super.close()
+    }
+}
+
 /// The open tabs, saved on every change so a relaunch brings them back in order at the same beat.
 enum Session {
     static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Bites/session.json")
     static var frozen = false
+    /// Closed tabs, last on top: the link at its beat and the tab's place, for Cmd-Shift-T.
+    static var closed: [(link: URL, place: Int)] = []
 
     static func save() {
         guard !frozen else { return }
@@ -133,6 +145,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func newWindowForTab(_ sender: Any?) { Launcher.show() }
     @objc func showLauncher(_ sender: Any?) { Launcher.show() }
+
+    /// Cmd-1 to Cmd-8 show that tab, Cmd-9 the last one, as in Chrome.
+    @objc func showTab(_ sender: NSMenuItem) {
+        let tabs = NSApp.mainWindow?.tabGroup?.windows ?? []
+        let k = sender.tag == 9 ? tabs.count : sender.tag
+        if tabs.indices.contains(k - 1) { tabs[k - 1].makeKeyAndOrderFront(nil) }
+    }
+
+    @objc func reopenClosedTab(_ sender: Any?) {
+        guard let (link, place) = Session.closed.popLast() else { return NSSound.beep() }
+        Bites.open(link) {
+            guard let folder = Bites.built(link)?.folder,
+                  let tab = NSDocumentController.shared.document(for: folder)?.windowControllers.first?.window else { return }
+            let others = tab.tabGroup!.windows.filter { $0 !== tab }
+            if others.indices.contains(place) { others[place].addTabbedWindow(tab, ordered: .below) }
+            else { others.last?.addTabbedWindow(tab, ordered: .above) }
+            tab.makeKeyAndOrderFront(nil)
+            Session.save()
+        }
+    }
 }
 
 private func makeMenu() -> NSMenu {
@@ -148,6 +180,14 @@ private func makeMenu() -> NSMenu {
         i.keyEquivalentModifierMask = mods
         return i
     }
+    /// A second key for a command, as Chrome has: it works and is not listed.
+    func hidden(_ i: NSMenuItem, tag: Int = 0) -> NSMenuItem {
+        i.isHidden = true
+        i.allowsKeyEquivalentWhenHidden = true
+        i.tag = tag
+        return i
+    }
+    let key = { (k: Int) in String(UnicodeScalar(UInt16(k))!) }
     let recent = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
     recent.submenu = NSMenu(title: "Open Recent")
     recent.submenu!.addItem(item("Clear Menu", "clearRecentDocuments:"))
@@ -161,6 +201,7 @@ private func makeMenu() -> NSMenu {
         recent, .separator(),
         item("Reload", "reloadBite:", "r"),
         item("Close Tab", "performClose:", "w"),
+        item("Reopen Closed Tab", "reopenClosedTab:", "T"),  // an uppercase letter is Shift and that letter
     ])
     _ = menu("Edit", [
         item("Cut", "cut:", "x"),
@@ -176,7 +217,11 @@ private func makeMenu() -> NSMenu {
         item("Minimize", "performMiniaturize:", "m"),
         item("Show Previous Tab", "selectPreviousTab:", "[", [.command, .shift]),
         item("Show Next Tab", "selectNextTab:", "]", [.command, .shift]),
-    ])
+        hidden(item("Show Previous Tab", "selectPreviousTab:", key(NSLeftArrowFunctionKey), [.command, .option])),
+        hidden(item("Show Next Tab", "selectNextTab:", key(NSRightArrowFunctionKey), [.command, .option])),
+        hidden(item("Show Previous Tab", "selectPreviousTab:", key(NSBackTabCharacter), [.control, .shift])),
+        hidden(item("Show Next Tab", "selectNextTab:", "\t", .control)),
+    ] + (1...9).map { hidden(item($0 == 9 ? "Show Last Tab" : "Show Tab \($0)", "showTab:", "\($0)"), tag: $0) })
     return main
 }
 
