@@ -1103,6 +1103,19 @@ def test_a_question_is_pinned_where_the_reader_clicks_on_its_beat_and_kept(home,
     assert again.locator(".bite-q.on").count() == 1
 
 
+def test_a_question_names_the_text_or_the_kind_of_thing_clicked(home, browse):
+    built_page(home, one("const g = d3.select(stage).append('g'); g.append('rect').attr('width', 200).attr('height', 200);"
+                         "g.append('text').attr('x', 400).attr('y', 100).text('0.25'); g.append('text').attr('x', 500).attr('y', 100).text('0.50'); beat('A'); beat('B');"))
+    page = browse(app={})
+    page.click(".bite-ask")
+    stage = page.locator("svg.stage").bounding_box()
+    ask_at(page, stage["x"] + stage["width"] - 20, stage["y"] + stage["height"] - 20, "empty")  # the drawing itself, and its labels are not the answer
+    for at, said in (("svg.stage rect", "rect"), ("svg.stage text >> nth=1", "0.50"), ("figcaption.on", "c")):
+        box = page.locator(at).bounding_box()
+        ask_at(page, box["x"] + 3, box["y"] + box["height"] / 2, said)
+    assert [(q["target"], q["text"]) for q in stored(page, "questions")] == [("svg", "empty"), ("rect", "rect"), ("0.50", "0.50"), ("c", "c")]
+
+
 def test_q_held_asks_and_cancel_delete_and_the_corner_x_take_a_question_away(home, browse):
     example(home, "softmax")
     page = browse("softmax", app={})

@@ -393,11 +393,12 @@
     m.classList.toggle('sent', q.sent);
   });
 
-  // What the reader clicked, for the agent: the TeX of math, the text of anything else, or the tag.
+  // What the reader clicked, for the agent: the TeX of math, the words of a text, or else the kind of thing. Never the
+  // text of a container, which runs together every label in it.
   function target(n) {
     const tex = n.closest('.katex')?.querySelector('annotation')?.textContent;
     if (tex) return `$${tex}$`;
-    const text = (n.closest('figcaption, text, .bite-tex-abs, pre .line, button, p, li') ?? n).textContent.trim().replace(/\s+/g, ' ');
+    const text = n.closest('figcaption, text, .bite-tex-abs, pre .line, p, li, td, th, label')?.textContent.trim().replace(/\s+/g, ' ');
     return text ? text.slice(0, 120) : n.tagName.toLowerCase();
   }
 
