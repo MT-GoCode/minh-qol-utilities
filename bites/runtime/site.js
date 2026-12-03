@@ -7,6 +7,33 @@ const at = path => new URL(`../${path}`, me.src).href;  // me is at lib/ of the 
 const current = snapshot ? window.snapshotBite : me.dataset.slug;
 const load = async () => (snapshot ? JSON.parse(snapshot.textContent).bites : (await fetch(at('bites.json'), { cache: 'no-store' })).json());
 
+// Questions on the site: this browser keeps them, per bite, each with the version of the page it was asked on, so the
+// agent knows when the page has changed since. Ping sends every bite's questions with this device's id, then forgets
+// them: the agent has them. The number in the key is the format, so a new format starts empty.
+if (!snapshot && current) {
+  const KEY = 'bites-questions-1', all = () => JSON.parse(localStorage.getItem(KEY) ?? '{}');
+  const keep = mine => localStorage.setItem(KEY, JSON.stringify(mine));
+  if (!localStorage.getItem('bites-device')) localStorage.setItem('bites-device', crypto.randomUUID());
+  window.biteQuestions = {
+    load: async () => all()[current] ?? [],
+    save: async list => {
+      const mine = all();
+      mine[current] = list.map(q => ({ version: me.dataset.version, ...q }));
+      if (!list.length) delete mine[current];
+      keep(mine);
+    },
+    send: async () => {
+      const questions = Object.entries(all()).flatMap(([slug, list]) => list.map(q => ({ ...q, slug })));
+      if (!questions.length) return 0;
+      const device = { id: localStorage.getItem('bites-device'), agent: navigator.userAgent };
+      const r = await fetch(at('api/ping'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device, questions }) });
+      if (!r.ok) throw new Error(`The questions were not sent: ${r.status} ${await r.text()}`);
+      keep({});
+      return questions.length;
+    },
+  };
+}
+
 const style = document.createElement('style');
 style.textContent = `
   .bite-site { position: fixed; inset: 0 auto 0 0; z-index: 20; display: flex; flex-direction: column; width: min(320px, 100vw); box-sizing: border-box; padding: 64px 12px 12px;

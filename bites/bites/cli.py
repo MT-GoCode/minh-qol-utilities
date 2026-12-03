@@ -80,20 +80,37 @@ def cmd_ls(args) -> None:
         print(f"{slug:32} {n:3} beats  {when:>4}  {title}")
 
 
+def _print(bite: Path, questions: list[dict], source: str) -> None:
+    print(f"{len(questions)} question{'s' * (len(questions) > 1)} about bite://{bite.stem}, {source}:")
+    for n, q in enumerate(questions, 1):
+        shot = bite / ".build/shots/light landscape" / f"{q['beat'].replace('/', ' ')}.png"
+        older = ", asked on an older version of the page" if q.get("older") else ""
+        print(f"\n{n}. At {q['beat']}, on \"{q['target']}\", {q['x']:.0%} across and {q['y']:.0%} down the picture ({shot}){older}:\n   {q['text']}")
+    print()
+
+
 def cmd_listen(args) -> None:
-    """Waits for a ping from Bites.app, prints the questions it sent and takes them, so each ping is read once."""
+    """Waits for questions sent from Bites.app or the site, prints them and takes them, so each is read once."""
     named = [_bite(s, "bite.html") for s in args.slugs]
-    while not (pings := [b / "ping.json" for b in named or HOME.glob("*.bite") if (b / "ping.json").exists()]):
+    web, asked = [], 0.0
+    while True:
+        pings = [b / "ping.json" for b in named or HOME.glob("*.bite") if (b / "ping.json").exists()]
+        if time.time() - asked > 5:  # the site is asked every 5 s, the files every second
+            asked = time.time()
+            try:
+                web = publish.inbox(args.slugs)
+            except OSError as e:  # the network comes back, and the questions wait on the site
+                print(f"bites listen: the site did not answer ({e}). Asking again in 5 s", file=sys.stderr, flush=True)
+        if pings or web:
+            break
         time.sleep(1)
     for ping in pings:
-        bite = ping.parent
-        read = bite / ".build/ping.json"
+        read = ping.parent / ".build/ping.json"
         os.replace(ping, read)  # a ping the app writes from now on is a new file
-        questions = json.loads(read.read_text())["questions"]
-        print(f"Minh sent {len(questions)} question{'s' * (len(questions) > 1)} about bite://{bite.stem}:")
-        for n, q in enumerate(questions, 1):
-            shot = bite / ".build/shots/light landscape" / f"{q['beat'].replace('/', ' ')}.png"
-            print(f"\n{n}. At {q['beat']}, on \"{q['target']}\", {q['x']:.0%} across and {q['y']:.0%} down the picture ({shot}):\n   {q['text']}")
+        _print(ping.parent, json.loads(read.read_text())["questions"], "sent from Bites.app")
+    for p in web:
+        _print(HOME / f"{p['slug']}.bite", p["questions"], f"sent from a browser on the site (device {p['device']['id']}, {p['device']['agent']})")
+    publish.take(web)
 
 
 def main() -> None:

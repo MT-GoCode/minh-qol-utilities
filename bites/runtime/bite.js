@@ -9,6 +9,19 @@
   const bite = window.bite = { ready: false, error: null, beats: [] };
   // Bites.app sets this before the page runs. It keeps files for the page: the reader's questions and keys.
   const app = window.biteApp;
+  // Where questions live, set once at start: the app's files beside the bite, or, on the published site, this browser.
+  // A snapshot or a page opened as a file has none, and no questions.
+  let asker = null;
+  const appAsker = () => ({
+    load: async () => (await app.post('store', { name: 'questions' })) ?? [],
+    save: list => app.post('store', { name: 'questions', value: list }),
+    // The agent reads ping.json once. These questions join any it has not read yet.
+    send: async list => {
+      const waiting = (await app.post('store', { name: 'ping' }))?.questions ?? [];
+      await app.post('store', { name: 'ping', value: { questions: [...waiting, ...list] } });
+      return list.length;
+    },
+  });
 
   // Day or night where the page was built, unless ?mode= says otherwise.
   const query = new URLSearchParams(location.search), asked = query.get('mode');
@@ -262,9 +275,9 @@
       });
     }
     btn(right, 'bite-moon', 'Day or night', '☾', switchMode);
-    if (app) {
+    if (asker) {
       askButton = btn(left, 'bite-ask', 'Ask a question: then click on the picture', '?', () => setAsking(!asking));
-      btn(left, 'bite-ping', 'Send the questions to the agent', icon('send'), ping);
+      btn(left, 'bite-ping', 'Send the questions to the agent', icon('send'), () => ping().catch(e => bite.toast(e.message)));
     }
     document.body.append(nav);
     jump = el('div', 'bite-jump bite-panel');
@@ -286,7 +299,8 @@
   };
 
   // Every key a reader has, in one table. A reader can change them: the app or the browser keeps the changes.
-  const COMMANDS = [
+  let COMMANDS;
+  const commands = () => [
     { id: 'next', name: 'Next beat', keys: ['ArrowRight', 'ArrowDown', ' ', 'PageDown'], run: () => go(cur + 1) },
     { id: 'back', name: 'Previous beat', keys: ['ArrowLeft', 'ArrowUp', 'PageUp'], run: () => go(cur - 1) },
     { id: 'first', name: 'First beat', keys: ['Home'], run: () => go(0) },
@@ -296,7 +310,7 @@
     { id: 'keys', name: 'This list of keys', keys: ['k'], run: () => toggle(keysPanel) },
     { id: 'mode', name: 'Day or night', keys: ['d'], run: switchMode },
     { id: 'close', name: 'Close a list, stop asking', keys: ['Escape'], run: () => { toggle(jump, false); if (asking) setAsking(false); } },
-    ...(app ? [{ id: 'ask', name: 'Hold, and click to ask a question', keys: ['q'] }] : []),
+    ...(asker ? [{ id: 'ask', name: 'Hold, and click to ask a question', keys: ['q'] }] : []),
   ];
   const keyOf = e => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
   const NAMES = { ' ': 'Space', ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', PageDown: 'PgDn', PageUp: 'PgUp', Escape: 'Esc' };
@@ -376,7 +390,7 @@
   };
   async function change(next) {
     questions = next(questions);
-    await app.post('store', { name: 'questions', value: questions });
+    await asker.save(questions);
     draw();
   }
 
@@ -470,19 +484,16 @@
     if (questions.some(q => q.id === id)) change(list => list.filter(q => q.id !== id));
   }
 
-  // The agent reads ping.json once. These questions join any it has not read yet.
   async function ping() {
-    const sent = questions;
-    if (!sent.length) return bite.toast('No questions to send');
     closeEditor();
-    const waiting = (await app.post('store', { name: 'ping' }))?.questions ?? [];
-    await app.post('store', { name: 'ping', value: { questions: [...waiting, ...sent] } });
+    const sent = await asker.send(questions);
+    if (!sent) return bite.toast('No questions to send');
     await change(() => []);
-    bite.toast(`Sent ${sent.length} question${sent.length > 1 ? 's' : ''} to the agent`);
+    bite.toast(`Sent ${sent} question${sent > 1 ? 's' : ''} to the agent`);
   }
 
   async function startQuestions() {
-    questions = (await app.post('store', { name: 'questions' })) ?? [];
+    questions = await asker.load();
     draw();
     onBeat.push(() => { closeEditor(); draw(); });
     const askKey = e => keysOf(COMMANDS.find(c => c.id === 'ask')).includes(keyOf(e));
@@ -582,10 +593,12 @@
     const ids = bite.beats.map(b => b.id);
     const dup = ids.find((id, k) => ids.indexOf(id) !== k);
     if (dup) fail(`two beats share the link name "${dup}"`);
+    asker = app ? appAsker() : window.biteQuestions ?? null;
+    COMMANDS = commands();
     if (app) ({ page: custom, menu } = await app.post('keys', { op: 'get' }));
     else custom = JSON.parse(localStorage.getItem('bites-keys') ?? '{}');
     makeBar();
-    if (app) await startQuestions();
+    if (asker) await startQuestions();
     // A key that the keys list waits for goes to it alone.
     window.addEventListener('keydown', e => {
       if (!capture || ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;  // a modifier waits for its key

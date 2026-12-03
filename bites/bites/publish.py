@@ -1,51 +1,117 @@
-"""The public site: a git repo that GitHub Pages serves. Only this file knows the host.
+"""The public site, on Vercel. Only this file knows the host.
 
-bites.json lists the published bites. Each is <slug>/index.html, the built page with the shared library taken out
-to lib/, whose names carry their content so that no cache serves an old one.
+The site is a folder that `vercel deploy` sends as one new version. bites.json lists the published bites and
+snapshots.json the snapshots. Each bite is <slug>/index.html, the built page with the shared library taken out to
+lib/, whose names carry their content so that no browser cache serves an old one. api/ping.js takes questions from
+the web into the project's private Blob store, and `bites listen` takes them out with the project's key.
+
+What is published lives on the host alone: every change starts from the live site, so any Mac can publish. The
+project's env holds what every Mac needs: BITES_URL, the address of the site, and BITES_KEY, the key to its questions.
 """
 import hashlib
 import html
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import DATA, HOME, RUNTIME, BiteError
 
-REPO = os.environ.get("BITES_SITE_REPO", "https://github.com/MT-GoCode/bites.git")
-URL = os.environ.get("BITES_SITE_URL", "https://mt-gocode.github.io/bites")
+PROJECT = "bites"
 SITE = Path(os.environ.get("BITES_SITE", DATA / "site"))
-DEADLINE = 600  # GitHub Pages gives up on a deployment after 10 minutes
+LINK = SITE / ".vercel"  # the link to the project, which a deploy leaves out
+ENV = LINK / ".env.production"
+VERCEL = os.environ.get("BITES_VERCEL", "npx -y vercel@68.5.0").split()  # the tests use a stand-in
+BLOB = "2.9.0"  # @vercel/blob, for api/ping.js
+DEADLINE = 120  # a deploy returns when its version is live, so this is only for the edge to answer
 
 VENDOR = RUNTIME / "vendor"
-OWN = ("lib", "snapshots")  # the site's folders, beside one folder per bite
+OWN = ("lib", "snapshots", "api")  # the site's folders, beside one folder per bite
 
 
-def _git(*args: str) -> str:
-    run = subprocess.run(["git", "-C", SITE, *args], capture_output=True, text=True)
+def _vercel(*args: str) -> str:
+    token = ["--token", os.environ["VERCEL_TOKEN"]] if "VERCEL_TOKEN" in os.environ else []
+    run = subprocess.run([*VERCEL, *token, *args], cwd=SITE, capture_output=True, text=True)
     if run.returncode:
-        raise BiteError(f"git {args[0]}: {run.stderr.strip()}")
+        raise BiteError(f"vercel {args[0]}: " + " ".join(run.stderr.strip().splitlines()[-3:]) +
+                        "\n  bites uses your Vercel login (npx vercel login) or VERCEL_TOKEN")
     return run.stdout
 
 
-def _sync() -> None:
-    """The site as it is on the host, whatever a broken run or another Mac left here."""
-    if not (SITE / ".git").exists():
+def _pull() -> dict[str, str]:
+    _vercel("env", "pull", str(ENV), "--environment", "production", "--yes")
+    return _env()
+
+
+def _env() -> dict[str, str]:
+    lines = ENV.read_text().splitlines() if ENV.exists() else []
+    return {k: v.strip('"') for k, _, v in (l.partition("=") for l in lines if "=" in l and not l.startswith("#"))}
+
+
+def _project() -> dict[str, str]:
+    """The project's env. The first time on a Mac it links the site folder, and the first time at all it makes the
+    project, its Blob store and its key."""
+    if not (LINK / "project.json").exists():
         SITE.mkdir(parents=True, exist_ok=True)
-        _git("init", "-q", "-b", "main")
-        _git("remote", "add", "origin", REPO)
-    _git("fetch", "-q", "origin")
-    if _git("branch", "-r", "--list", "origin/main"):
-        _git("reset", "-q", "--hard", "origin/main")
-    _git("clean", "-qfd")
+        _vercel("link", "--yes", "--project", PROJECT)  # it also writes .env.local and .gitignore, which a sync takes out
+    env = _env() if ENV.exists() else _pull()
+    if "BLOB_READ_WRITE_TOKEN" not in env:
+        _vercel("blob", "create-store", PROJECT, "--access", "private", "--yes", "--environment", "production")
+        env = _pull()
+    if "BITES_KEY" not in env:  # Config, not Secret: a Secret pulls as a placeholder, and every Mac needs the key
+        _vercel("env", "add", "BITES_KEY", "production", "--value", secrets.token_urlsafe(32), "--no-sensitive", "--force", "--yes")
+        env = _pull()
+    if "BITES_URL" not in env:  # another Mac may have published since this one pulled
+        env = _pull()
+    return env
 
 
-def _entries() -> list[dict]:
-    file = SITE / "bites.json"
-    return json.loads(file.read_text()) if file.exists() else []
+def _open(url: str, method: str = "GET", body: dict | None = None, key: str = "") -> bytes:
+    request = urllib.request.Request(url, method=method, data=body and json.dumps(body).encode(),
+                                     headers={"content-type": "application/json", **({"authorization": f"Bearer {key}"} if key else {})})
+    with urllib.request.urlopen(request, timeout=20) as r:
+        return r.read()
+
+
+def _get(url: str, path: str) -> str:
+    try:
+        return _open(f"{url}/{path}").decode()
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise BiteError(f"{url}/{path}: {e}") from e
+
+
+def _served(url: str, path: str) -> str | None:
+    """What the site serves at path now, or None."""
+    try:
+        return _open(f"{url}/{path}").decode()
+    except (urllib.error.URLError, TimeoutError):
+        return None
+
+
+def _sync(url: str | None) -> tuple[list[dict], list[str]]:
+    """Makes the folder the live site, whatever a broken run or another Mac left in it. Returns the bites and the snapshots."""
+    for p in SITE.iterdir():
+        if p != LINK:
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+    if not url:
+        return [], []
+    entries, names = json.loads(_get(url, "bites.json")), json.loads(_get(url, "snapshots.json"))
+    files = [f"{e['slug']}/index.html" for e in entries] + [f for n in names for f in (f"snapshots/{n}.html", f"snapshots/{n}/index.html")]
+    with ThreadPoolExecutor(max_workers=max(1, len(files))) as pool:
+        texts = dict(zip(files, pool.map(lambda f: _get(url, f), files)))
+        libs = sorted(set(re.findall(r'"\.\./(lib/[\w.-]+)"', "".join(texts.values()))))
+        texts |= dict(zip(libs, pool.map(lambda f: _get(url, f), libs)))
+    for path, text in texts.items():
+        (SITE / path).parent.mkdir(parents=True, exist_ok=True)
+        (SITE / path).write_text(text)
+    return entries, names
 
 
 def _hash(text: str) -> str:
@@ -98,71 +164,71 @@ def _page(slug: str) -> dict:
     return _entry(slug, version)
 
 
-def _save(entries: list[dict], message: str) -> None:
-    """Writes the list, drops library files no page uses, and pushes."""
+def _save(env: dict[str, str], entries: list[dict], names: list[str]) -> str:
+    """Writes the lists and the site's own files, drops library files no page uses, deploys, and returns the address."""
     entries.sort(key=lambda e: -e["edited"])
     (SITE / "bites.json").write_text(json.dumps(entries, indent=1))
-    (SITE / ".nojekyll").touch()
+    (SITE / "snapshots.json").write_text(json.dumps(sorted(names)))
     (SITE / "index.html").write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<meta name="color-scheme" content="light dark"><title>Bites</title><body><script src="{_lib("site.js")}"></script></body></html>')
-    used = "".join(p.read_text() for p in SITE.glob("**/index.html"))
+    (SITE / "api").mkdir(exist_ok=True)
+    shutil.copy(RUNTIME / "api/ping.js", SITE / "api/ping.js")
+    (SITE / "package.json").write_text(json.dumps({"private": True, "type": "module", "dependencies": {"@vercel/blob": BLOB}}))
+    used = "".join(p.read_text() for p in SITE.glob("**/*.html"))
     for file in (SITE / "lib").iterdir():
         if file.name not in used:
             file.unlink()
-    _git("add", "-A")
-    if _git("status", "--porcelain"):
-        _git("commit", "-q", "-m", message)
-    _git("push", "-q", "origin", "HEAD:main")  # also a commit that an earlier run could not push
+    url = json.loads(_vercel("deploy", "--prod", "--yes", "--json"))["deployment"]["productionUrl"]
+    if env.get("BITES_URL") != url:
+        _vercel("env", "add", "BITES_URL", "production", "--value", url, "--no-sensitive", "--force", "--yes")
+        _pull()
+    return url
 
 
-def _fetch(path: str) -> str | None:
-    run = subprocess.run(["curl", "-fsSL", "--max-time", "20", f"{URL}/{path}?{time.time_ns()}"], capture_output=True, text=True)
-    return run.stdout if run.returncode == 0 else None
-
-
-def _wait(live) -> None:
-    """Returns when the host serves what was pushed."""
+def _wait(url: str, live) -> None:
+    """Returns when the site serves what was deployed."""
     end = time.time() + DEADLINE
     while not live():
         if time.time() > end:
-            raise BiteError(f"pushed, and {URL} does not serve it after {DEADLINE} s")
-        time.sleep(3)
+            raise BiteError(f"deployed, and {url} does not serve it after {DEADLINE} s")
+        time.sleep(1)
 
 
 def publish(slugs: list[str]) -> list[str]:
     """Publishes the slugs, updates every published bite of this Mac, and returns the links once all are live."""
-    _sync()
-    old = {e["slug"]: e for e in _entries()}
+    env = _project()
+    entries, names = _sync(env.get("BITES_URL"))
+    old = {e["slug"]: e for e in entries}
     mine = list(dict.fromkeys([*slugs, *(s for s in old if (HOME / f"{s}.bite").exists())]))
     if not mine:
         raise BiteError("nothing is published yet. Name the bites to publish")
     new = {s: _page(s) for s in mine}
-    _save(list({**old, **new}.values()), f"publish {' '.join(slugs) or 'all'}")
+    url = _save(env, list({**old, **new}.values()), names)
 
     def live() -> bool:
-        served = {e["slug"]: e["version"] for e in json.loads(_fetch("bites.json") or "[]")}
-        return all(served.get(s) == e["version"] and f'data-version="{e["version"]}"' in (_fetch(f"{s}/") or "") for s, e in new.items())
-    _wait(live)
-    return [f"{URL}/{s}/" for s in (slugs or mine)]
+        served = {e["slug"]: e["version"] for e in json.loads(_served(url, "bites.json") or "[]")}
+        return all(served.get(s) == e["version"] and f'data-version="{e["version"]}"' in (_served(url, f"{s}/") or "") for s, e in new.items())
+    _wait(url, live)
+    return [f"{url}/{s}/" for s in (slugs or mine)]
 
 
 def unpublish(names: list[str]) -> None:
     """Takes bites and snapshots off the site. An empty list takes off everything."""
-    _sync()
-    entries = _entries()
-    slugs, snapshots = {e["slug"] for e in entries}, {p.stem for p in (SITE / "snapshots").glob("*.html")}
-    names = names or sorted(slugs | snapshots)
-    if missing := sorted(set(names) - slugs - snapshots):
+    env = _project()
+    entries, snaps = _sync(env.get("BITES_URL"))
+    slugs = {e["slug"] for e in entries}
+    names = names or sorted(slugs | set(snaps))
+    if missing := sorted(set(names) - slugs - set(snaps)):
         raise BiteError(f"{' '.join(missing)} is not published")
     for name in names:
         if name in slugs:
             shutil.rmtree(SITE / name)
-        if name in snapshots:
+        if name in snaps:
             shutil.rmtree(SITE / "snapshots" / name)
             (SITE / f"snapshots/{name}.html").unlink()
-    _save([e for e in entries if e["slug"] not in names], f"unpublish {' '.join(names)}")
-    _wait(lambda: not any(_fetch(f"{n}/") or _fetch(f"snapshots/{n}.html") for n in names))
+    url = _save(env, [e for e in entries if e["slug"] not in names], [n for n in snaps if n not in names])
+    _wait(url, lambda: not any(_served(url, f"{n}/") or _served(url, f"snapshots/{n}.html") for n in names))
 
 
 def snapshot(name: str, slugs: list[str]) -> str:
@@ -172,7 +238,8 @@ def snapshot(name: str, slugs: list[str]) -> str:
     pages = {s: _bare(s) for s in slugs}
     data = json.dumps({"bites": [_entry(s, "") for s in slugs], "pages": pages}).replace("<", "\\u003c")
     read = lambda n: (VENDOR / n).read_text().replace("</script", "<\\/script")
-    _sync()
+    env = _project()
+    entries, names = _sync(env.get("BITES_URL"))
     out = SITE / "snapshots"
     (out / name).mkdir(parents=True, exist_ok=True)
     text = (
@@ -185,16 +252,47 @@ def snapshot(name: str, slugs: list[str]) -> str:
     (out / f"{name}.html").write_text(text)
     (out / name / "index.html").write_text(
         f'<!doctype html><meta charset="utf-8"><title>{html.escape(name)}</title><a href="../{name}.html" download></a><script>document.querySelector("a").click()</script>')
-    _save(_entries(), f"snapshot {name}")
-    _wait(lambda: _fetch(f"snapshots/{name}.html") == text and _fetch(f"snapshots/{name}/"))
-    return f"{URL}/snapshots/{name}/"
+    url = _save(env, entries, sorted({*names, name}))
+    _wait(url, lambda: _served(url, f"snapshots/{name}.html") == text and _served(url, f"snapshots/{name}/"))
+    return f"{url}/snapshots/{name}/"
 
 
 def link(slug: str, beat: str = "") -> str:
-    _sync()
-    entry = next((e for e in _entries() if e["slug"] == slug), None)
+    url = _project().get("BITES_URL")
+    entry = next((e for e in json.loads(_get(url, "bites.json")) if e["slug"] == slug), None) if url else None
     if not entry:
         raise BiteError(f"{slug} is not published. Run bites publish {slug}")
     if beat and beat not in entry["beats"]:
         raise BiteError(f"{slug} has no beat '{beat}'. It has {', '.join(entry['beats'])}")
-    return f"{URL}/{slug}/" + (f"#{beat}" if beat else "")
+    return f"{url}/{slug}/" + (f"#{beat}" if beat else "")
+
+
+def inbox(slugs: list[str]) -> list[dict]:
+    """Questions sent from the site for these bites (any bite when none) and not yet taken, one list per send. A
+    question asked on a page that has changed since is marked older. A Mac that has never published has no site."""
+    if not (LINK / "project.json").exists():
+        return []
+    env = _project()
+    if "BITES_URL" not in env:
+        return []
+    query = "&".join(f"slug={s}" for s in slugs)
+    try:
+        pings = json.loads(_open(f"{env['BITES_URL']}/api/ping?{query}", key=env["BITES_KEY"]))
+    except urllib.error.HTTPError as e:
+        if e.code < 500:  # a refusal, which asking again does not change. 5xx is the host's own trouble, and passes
+            raise BiteError(f"{env['BITES_URL']}/api/ping refused this Mac: {e.code} {e.reason}") from e
+        raise
+    if pings:
+        live = {e["slug"]: e["version"] for e in json.loads(_open(f"{env['BITES_URL']}/bites.json"))}
+        for p in pings:
+            p["slug"] = p["pathname"].split("/")[1]
+            for q in p["questions"]:
+                q["older"] = q["version"] != live.get(p["slug"])
+    return pings
+
+
+def take(pings: list[dict]) -> None:
+    """Takes questions off the site once they are read."""
+    if pings:
+        env = _env()
+        _open(f"{env['BITES_URL']}/api/ping", "DELETE", {"pathnames": [p["pathname"] for p in pings]}, env["BITES_KEY"])

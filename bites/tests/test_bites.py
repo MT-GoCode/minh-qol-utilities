@@ -1225,7 +1225,7 @@ def test_listen_waits_for_a_ping_and_prints_it_once(home):
     q = {"id": "k9", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?"}
     (bite / "ping.json").write_text(json.dumps({"questions": [q]}))
     out = listen.communicate(timeout=10)[0]
-    assert "Minh sent 1 question about bite://softmax" in out and 'At softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down' in out and "Why e?" in out
+    assert "1 question about bite://softmax, sent from Bites.app:" in out and 'At softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down' in out and "Why e?" in out
     assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in out and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
     assert not (bite / "ping.json").exists()
 
@@ -1250,41 +1250,87 @@ def test_a_named_mode_is_shown_whatever_the_hour(home):
         assert Image.open(home / "sigmoid.bite/.build/grid.png").getpixel((20, 100)) == seen["bg"]
 
 
-# ---------------------------------------------------------------- the public site, on a local git host and web server
+# ---------------------------------------------------------------- the public site, on a stand-in for Vercel
+
+class Site:
+    """A stand-in for the Vercel project: the CLI of tests/vercel_stand_in.py, and a web server that serves its latest
+    deploy `late` seconds after it is made, with /api/ping as runtime/api/ping.js does it."""
+
+    def __init__(self, root: Path):
+        self.root, self.late, self.pings = root, 0, []
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def live(self) -> Path | None:
+        deploys = sorted((self.root / "deploys").glob("*"), key=lambda d: int(d.name)) if (self.root / "deploys").exists() else []
+        ready = [d for d in deploys if time.time() - float((d / ".deployed").read_text()) >= self.late]
+        return ready[-1] if ready else None
+
+    def handler(site):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(self, code, body=b"", kind="application/json"):
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def mine(self):
+                return self.headers.get("authorization") == f"Bearer {json.loads((site.root / 'env.json').read_text())['BITES_KEY']}"
+
+            def do_GET(self):
+                path, _, query = self.path.partition("?")
+                if path == "/api/ping":
+                    if not self.mine():
+                        return self.answer(401)
+                    slugs = [v for k, v in (p.split("=") for p in query.split("&") if p) if k == "slug"]
+                    return self.answer(200, json.dumps([p for p in site.pings if not slugs or p["pathname"].split("/")[1] in slugs]).encode())
+                path = path.lstrip("/") + ("index.html" if path.endswith("/") else "")
+                file = site.live() and site.live() / path
+                if not file or not file.is_file():
+                    return self.answer(404)
+                self.answer(200, file.read_bytes(), {"js": "text/javascript", "css": "text/css", "json": "application/json"}.get(path.rsplit(".")[-1], "text/html"))
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                for slug in dict.fromkeys(q["slug"] for q in body["questions"]):
+                    site.pings.append({"pathname": f"pings/{slug}/{len(site.pings)}.json", "device": body["device"], "time": time.time(),
+                                       "questions": [q for q in body["questions"] if q["slug"] == slug]})
+                self.answer(200, json.dumps({"sent": len(body["questions"])}).encode())
+
+            def do_DELETE(self):
+                if not self.mine():
+                    return self.answer(401)
+                gone = json.loads(self.rfile.read(int(self.headers["content-length"])))["pathnames"]
+                site.pings[:] = [p for p in site.pings if p["pathname"] not in gone]
+                self.answer(200, b"{}")
+
+            def log_message(self, *args):
+                pass
+        return Handler
+
+    def files(self) -> dict[str, int]:
+        """Every file of the live site, and its size."""
+        return {str(f.relative_to(self.live())): f.stat().st_size for f in self.live().rglob("*") if f.is_file()}
+
 
 @pytest.fixture
 def host(tmp_path, home):
-    """A git repo and a web server that serves its main branch, `late` seconds after a push. Returns the CLI with the site pointed there."""
-    repo, commits = tmp_path / "host.git", {}  # commit -> when the server first saw it
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", repo], check=True)
+    """The CLI with the site on a stand-in Vercel project. host.mac(name) is the CLI of another Mac: its own site folder."""
+    site = Site(tmp_path / "vercel")
+    site.root.mkdir()
 
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            path = self.path.partition("?")[0].lstrip("/")
-            path += "index.html" if path == "" or path.endswith("/") else ""
-            commits.setdefault(subprocess.run(["git", "--git-dir", repo, "rev-parse", "main"], capture_output=True, text=True).stdout.split()[0], time.time())
-            live = [c for c, seen in commits.items() if time.time() - seen >= run.late]
-            file = subprocess.run(["git", "--git-dir", repo, "show", f"{live[-1] if live else ''}:{path}"], capture_output=True)
-            self.send_response(404 if file.returncode else 200)
-            self.send_header("Content-Type", {"js": "text/javascript", "css": "text/css", "json": "application/json"}.get(path.rsplit(".")[-1], "text/html"))
-            self.end_headers()
-            self.wfile.write(file.stdout)
+    def mac(folder):
+        def run(*args):
+            env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "BITES_SITE": str(tmp_path / folder),
+                   "BITES_VERCEL": f"{sys.executable} {Path(__file__).parent / 'vercel_stand_in.py'}", "FAKE_VERCEL_ROOT": str(site.root), "FAKE_VERCEL_URL": site.url}
+            return subprocess.run([CLI, *args], capture_output=True, text=True, env=env, timeout=60)  # a local host is live soon
+        return run
 
-        def log_message(self, *args):
-            pass
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_port}"
-
-    def run(*args):
-        env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "BITES_SITE_REPO": str(repo), "BITES_SITE_URL": url, "BITES_SITE": str(tmp_path / "site"),
-               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        return subprocess.run([CLI, *args], capture_output=True, text=True, env=env, timeout=60)  # a local host is live soon
-
-    run.url, run.repo, run.site, run.late = url, repo, tmp_path / "site", 0
+    run = mac("site")
+    run.mac, run.site, run.url, run.folder = mac, site, site.url, tmp_path / "site"
     yield run
-    server.shutdown()
+    site.server.shutdown()
 
 
 def tab(browse, url):
@@ -1308,13 +1354,24 @@ def test_publish_prints_live_links_and_updates_what_is_published(home, host, bro
     assert "Softmax splits" in page.inner_text("figcaption.on") and page.url.endswith("#softmax/normalize")
     assert host("link", "softmax#softmax/scores").stdout.strip() == f"{host.url}/softmax/#softmax/scores"
     assert "no beat" in host("link", "softmax#x/y").stderr
-    shutil.rmtree(host.site)  # as on a Mac that never published
-    assert host("link", "softmax").stdout.strip() == f"{host.url}/softmax/"
+    assert host.mac("other-mac")("link", "softmax").stdout.strip() == f"{host.url}/softmax/"  # a Mac that never published
+
+
+def test_the_first_publish_makes_the_project_and_every_mac_publishes_beside_the_others(home, host):
+    for name in ("softmax", "sigmoid"):
+        example(home, name)
+    assert host("publish", "softmax").returncode == 0
+    env = json.loads((host.site.root / "env.json").read_text())
+    assert env["BITES_URL"] == host.url and len(env["BITES_KEY"]) > 30 and env["BLOB_READ_WRITE_TOKEN"]
+    assert not {".env.local", ".gitignore"} & set(host.site.files()) and "api/ping.js" in host.site.files()
+    r = host.mac("other-mac")("publish", "sigmoid")  # starts from the live site, so softmax stays
+    assert r.stdout.split() == [f"{host.url}/sigmoid/"], r.stderr
+    assert {"softmax/index.html", "sigmoid/index.html"} <= set(host.site.files())
 
 
 def test_publish_unpublish_and_snapshot_return_once_the_host_shows_it(home, host):
     example(home, "softmax")
-    host.late = 4
+    host.site.late = 4
     def status(url):
         return subprocess.run(["curl", "-so", "/dev/null", "-w", "%{http_code}", url], capture_output=True, text=True).stdout
     assert [status(u) for u in host("publish", "softmax").stdout.split()] == ["200"]
@@ -1327,8 +1384,7 @@ def test_published_pages_share_one_library(home, host):
     for name in ("softmax", "sigmoid"):
         example(home, name)
     host("publish", "softmax", "sigmoid")
-    files = subprocess.run(["git", "--git-dir", host.repo, "ls-tree", "-rl", "main"], capture_output=True, text=True).stdout.splitlines()
-    sizes = {l.split()[-1]: int(l.split()[3]) for l in files}
+    sizes = host.site.files()
     assert sizes["softmax/index.html"] < 200_000 and len([f for f in sizes if f.startswith("lib/vendor") and f.endswith(".js")]) == 1
 
 
@@ -1396,18 +1452,84 @@ def test_no_name_can_take_the_sites_own_folders(home, host):
     host("publish", "softmax")
     host("snapshot", "lib", "softmax")
     assert host("unpublish", "lib").returncode == 0
-    files = subprocess.run(["git", "--git-dir", host.repo, "ls-tree", "-r", "--name-only", "main"], capture_output=True, text=True).stdout.split()
+    files = list(host.site.files())
     assert [f for f in files if f.startswith("lib/vendor.")] and "softmax/index.html" in files and not [f for f in files if f.startswith("snapshots/")]
 
 
-def test_a_publish_that_could_not_push_is_finished_by_the_next_one(home, host):
-    example(home, "sigmoid")
-    hook = host.repo / "hooks/pre-receive"
-    hook.write_text("#!/bin/sh\nexit 1\n")
-    hook.chmod(0o755)
-    assert "git push" in host("publish", "sigmoid").stderr
-    hook.unlink()
+def test_a_failed_deploy_changes_nothing_and_the_next_publish_works(home, host):
+    for name in ("softmax", "sigmoid"):
+        example(home, name)
+    host("publish", "softmax")
+    (host.site.root / "fail").touch()
+    assert "vercel deploy" in host("publish", "sigmoid").stderr and "sigmoid/index.html" not in host.site.files()
+    (host.site.root / "fail").unlink()
     assert host("publish", "sigmoid").stdout.split() == [f"{host.url}/sigmoid/"]
+    assert {"softmax/index.html", "sigmoid/index.html"} <= set(host.site.files())
+
+
+def test_questions_on_the_site_stay_in_the_browser_and_ping_hands_them_to_the_agent(home, host, browse):
+    for name in ("softmax", "sigmoid"):
+        example(home, name)
+    host("publish", "softmax", "sigmoid")
+    page = tab(browse, f"{host.url}/softmax/")
+    page.click(".bite-ask")
+    ask_at(page, 500, 300, "why four?")
+    page.goto(f"{host.url}/sigmoid/")
+    page.wait_for_function("bite.ready")
+    assert page.locator(".bite-q").count() == 0  # questions are per bite
+    page.click(".bite-ask")
+    ask_at(page, 500, 300, "why this curve?")
+    page.goto(f"{host.url}/softmax/")
+    page.wait_for_function("bite.ready")
+    assert page.locator(".bite-q.on").count() == 1  # the browser keeps them
+    change(home / "softmax.bite", "Softmax divides each bar", "Softmax splits each bar")
+    build(home, "softmax")
+    host("publish")  # the first question was asked on the page before this
+    page.click(".bite-ping")
+    page.wait_for_selector(".bite-toast:has-text('Sent 2 questions')")
+    assert page.locator(".bite-q").count() == 0 and page.evaluate("localStorage.getItem('bites-questions-1')") == "{}"
+    assert [p["pathname"].split("/")[1] for p in host.site.pings] == ["softmax", "sigmoid"]
+    listen = host("listen", "softmax")
+    device = page.evaluate("localStorage.getItem('bites-device')")
+    assert f"1 question about bite://softmax, sent from a browser on the site (device {device}" in listen.stdout
+    assert 'why four?' in listen.stdout and "asked on an older version of the page" in listen.stdout
+    assert [p["pathname"].split("/")[1] for p in host.site.pings] == ["sigmoid"]  # taken, once
+    assert "why this curve?" in host("listen").stdout and host.site.pings == []
+
+
+def test_listen_keeps_waiting_when_the_site_does_not_answer(home, host):
+    bite = example(home, "softmax")
+    host("publish", "softmax")
+    host.site.server.shutdown()
+    host.site.server.server_close()
+    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "BITES_SITE": str(host.folder),
+           "BITES_VERCEL": f"{sys.executable} {Path(__file__).parent / 'vercel_stand_in.py'}", "FAKE_VERCEL_ROOT": str(host.site.root), "FAKE_VERCEL_URL": host.url}
+    listen = subprocess.Popen([CLI, "listen", "softmax"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    time.sleep(3)
+    (bite / "ping.json").write_text(json.dumps({"questions": [{"id": "k", "beat": "softmax/scores", "x": 0.1, "y": 0.1, "target": "svg", "text": "still here?"}]}))
+    out, err = listen.communicate(timeout=20)
+    assert "still here?" in out and "the site did not answer" in err
+
+
+def test_listen_stops_when_the_site_refuses_the_key(home, host):
+    example(home, "softmax")
+    host("publish", "softmax")
+    env = json.loads((host.site.root / "env.json").read_text())
+    (host.site.root / "env.json").write_text(json.dumps({**env, "BITES_KEY": "another"}))  # the deployed key is not this Mac's
+    r = host("listen", "softmax")
+    assert r.returncode != 0 and "refused this Mac: 401" in r.stderr
+
+
+def test_a_snapshot_has_no_questions(home, host, browse, tmp_path):
+    example(home, "softmax")
+    page = browse.browser.new_page()
+    with page.expect_download() as got:
+        page.goto(host("snapshot", "pack", "softmax").stdout.strip())
+    got.value.save_as(tmp_path / "pack.html")
+    page = browse.browser.new_page()
+    page.goto((tmp_path / "pack.html").as_uri())
+    page.wait_for_function("bite.ready")
+    assert page.locator(".bite-ask, .bite-ping").count() == 0
 
 
 def test_publish_refuses_what_is_not_built_or_built_by_another_version(home, host):
