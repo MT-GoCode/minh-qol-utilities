@@ -1087,7 +1087,7 @@ def test_a_question_is_pinned_where_the_reader_clicks_on_its_beat_and_kept(home,
     mark = page.evaluate("(() => { const b = document.querySelector('.bite-q.on').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()")
     assert mark == pytest.approx(box, abs=1)
     [q] = stored(page, "questions")
-    assert q["beat"] == "softmax/scores" and q["text"] == "Why these four?" and q["sent"] is False and q["target"]
+    assert q["beat"] == "softmax/scores" and q["text"] == "Why these four?" and q["target"]
     section = page.evaluate("(() => { const b = document.querySelector('section.on').getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; })()")
     assert [q["x"], q["y"]] == pytest.approx([(box[0] - section[0]) / section[2], (box[1] - section[1]) / section[3]], abs=0.002)
     caption = page.evaluate("(() => { const b = document.querySelector('figcaption.on').getBoundingClientRect(); return [b.x + 10, b.y + 10]; })()")
@@ -1158,7 +1158,7 @@ def test_the_editor_stays_in_the_window_and_is_a_modal_in_portrait(home, browse,
     assert page.evaluate("document.querySelector('.bite-q-edit').classList.contains('modal')") is (size[0] < size[1])
 
 
-def test_ping_sends_new_questions_once_and_keeps_those_the_agent_has_not_read(home, browse):
+def test_ping_hands_every_question_to_the_agent_and_takes_it_off_the_picture(home, browse):
     example(home, "softmax")
     page = browse("softmax", app={})
     page.click(".bite-ask")
@@ -1167,19 +1167,17 @@ def test_ping_sends_new_questions_once_and_keeps_those_the_agent_has_not_read(ho
     page.click(".bite-ping")
     page.wait_for_function("files.ping")
     assert [q["text"] for q in stored(page, "ping")["questions"]] == ["a", "b"]
-    assert all(q["sent"] for q in stored(page, "questions")) and page.locator(".bite-q.sent").count() == 2
+    assert stored(page, "questions") == [] and page.locator(".bite-q").count() == 0
     page.click(".bite-ping")
-    page.wait_for_selector(".bite-toast:has-text('No new questions')")
+    page.wait_for_selector(".bite-toast:has-text('No questions to send')")
     ask_at(page, 700, 300, "c")
     page.click(".bite-ping")
     page.wait_for_function("files.ping.questions.length === 3")  # the agent has read nothing yet
     page.evaluate("delete files.ping")  # the agent reads it
-    page.click(".bite-q >> nth=0")
-    page.fill(".bite-q-edit textarea", "a, again")
-    page.click(".bite-q-ok")
+    ask_at(page, 500, 300, "d")
     page.click(".bite-ping")
     page.wait_for_function("files.ping")
-    assert [q["text"] for q in stored(page, "ping")["questions"]] == ["a, again"]
+    assert [q["text"] for q in stored(page, "ping")["questions"]] == ["d"]
 
 
 def test_the_keys_list_shows_every_key_and_changes_them(home, browse):
@@ -1224,36 +1222,12 @@ def test_listen_waits_for_a_ping_and_prints_it_once(home):
     listen = subprocess.Popen([CLI, "listen", "softmax"], stdout=subprocess.PIPE, text=True, env=env)
     time.sleep(2)
     assert listen.poll() is None
-    q = {"id": "k9", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?", "sent": False}
+    q = {"id": "k9", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?"}
     (bite / "ping.json").write_text(json.dumps({"questions": [q]}))
     out = listen.communicate(timeout=10)[0]
     assert "Minh sent 1 question about bite://softmax" in out and 'At softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down' in out and "Why e?" in out
     assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in out and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
-    assert not (bite / "ping.json").exists() and out.strip().endswith("bites clear softmax k9")
-
-
-def test_clear_takes_off_the_questions_the_agent_answered(home):
-    bite = copy(home, "softmax")
-    (bite / "questions.json").write_text(json.dumps([{"id": i, "text": i} for i in ("a", "b", "c")]))
-    assert bites(home, "clear", "softmax", "a", "c").returncode == 0
-    assert json.loads((bite / "questions.json").read_text()) == [{"id": "b", "text": "b"}]
-    r = bites(home, "clear", "softmax", "b", "zz")
-    assert r.returncode != 0 and "no question zz" in r.stderr and len(json.loads((bite / "questions.json").read_text())) == 1
-
-
-def test_a_question_the_agent_clears_goes_away_and_an_open_tab_never_brings_it_back(home, browse):
-    example(home, "softmax")
-    a = {"id": "a", "beat": "softmax/scores", "x": 0.3, "y": 0.3, "target": "svg", "text": "one", "sent": True}
-    page = browse("softmax", app={"questions": [a, {**a, "id": "b", "x": 0.6, "text": "two"}]})
-    assert page.locator(".bite-q.on").count() == 2
-    page.evaluate("files.questions = files.questions.filter(q => q.id !== 'a')")  # bites clear, while the tab is open
-    page.click(".bite-q >> nth=1")
-    page.fill(".bite-q-edit textarea", "two, again")
-    page.click(".bite-q-ok")
-    page.wait_for_function("files.questions[0].text === 'two, again'")
-    assert [q["id"] for q in stored(page, "questions")] == ["b"] and page.locator(".bite-q").count() == 1
-    page.evaluate("files.questions = []; dispatchEvent(new Event('focus'))")
-    page.wait_for_function("!document.querySelector('.bite-q')")
+    assert not (bite / "ping.json").exists()
 
 
 @pytest.mark.parametrize("flags, size, labels", [

@@ -116,7 +116,6 @@ pre.code span { font-weight: inherit !important; font-style: inherit !important;
   background: var(--ink); color: var(--bg); font: 700 16px 'Inter', system-ui, sans-serif;
 }
 .bite-q.on { display: flex; }
-.bite-q.sent { opacity: .45; }
 .bite-q-x {
   position: absolute; top: -8px; right: -8px; width: 16px; height: 16px; padding: 0; border-radius: 50%;
   border: 1px solid var(--bg); background: var(--ink); color: var(--bg); font: 11px/1 'Inter', system-ui, sans-serif; cursor: pointer;

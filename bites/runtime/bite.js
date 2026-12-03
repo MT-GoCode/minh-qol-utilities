@@ -365,9 +365,8 @@
     menu = await app.post('keys', { op: 'menu', id: m.id, key, mods: MODS.filter(([, , flag]) => e[flag]).map(([m]) => m) });
   }
 
-  // Questions, in the app only. A reader pins one on the picture of a beat, and ping sends the new ones to the agent.
-  // questions.json owns them, and the agent clears answered ones there. So every change starts from the file, and the
-  // page reads it again when it comes back into view.
+  // Questions, in the app only. A reader pins them on the picture of a beat, and ping hands them all to the agent:
+  // they move from questions.json to ping.json and leave the picture, because they are now in the chat.
   let questions = [], asking = false, held = false, editor = null, askButton;
   const marks = new Map();  // question id -> its mark
   const setAsking = on => {
@@ -375,12 +374,7 @@
     askButton.classList.toggle('on', on);
     root.classList.toggle('asking', on);
   };
-  const load = async () => {
-    questions = (await app.post('store', { name: 'questions' })) ?? [];
-    draw();
-  };
   async function change(next) {
-    await load();
     questions = next(questions);
     await app.post('store', { name: 'questions', value: questions });
     draw();
@@ -393,7 +387,6 @@
     shown.forEach(q => {
       if (!marks.has(q.id)) marks.set(q.id, mark(q));
       marks.get(q.id).classList.toggle('on', q.beat === bite.beats[cur]?.id);
-      marks.get(q.id).classList.toggle('sent', q.sent);
     });
   }
 
@@ -423,7 +416,7 @@
   function pin(section, e) {
     const r = section.getBoundingClientRect();
     edit({ id: Date.now().toString(36), beat: bite.beats[cur].id, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height,
-      target: target(e.target), text: '', sent: false }, true);
+      target: target(e.target), text: '' }, true);
   }
 
   function edit(q, fresh) {
@@ -434,7 +427,7 @@
     text.placeholder = 'Your question';
     const submit = async () => {
       if (!text.value.trim()) return;
-      const next = { ...q, text: text.value.trim(), sent: false };
+      const next = { ...q, text: text.value.trim() };
       await change(list => (list.some(o => o.id === q.id) ? list.map(o => (o.id === q.id ? next : o)) : [...list, next]));
       closeEditor();
     };
@@ -477,22 +470,21 @@
     if (questions.some(q => q.id === id)) change(list => list.filter(q => q.id !== id));
   }
 
-  // The agent reads ping.json once. New questions join any it has not read yet.
+  // The agent reads ping.json once. These questions join any it has not read yet.
   async function ping() {
-    await load();
-    const fresh = questions.filter(q => !q.sent);
-    if (!fresh.length) return bite.toast('No new questions');
+    const sent = questions;
+    if (!sent.length) return bite.toast('No questions to send');
+    closeEditor();
     const waiting = (await app.post('store', { name: 'ping' }))?.questions ?? [];
-    await app.post('store', { name: 'ping', value: { questions: [...waiting.filter(w => !fresh.some(f => f.id === w.id)), ...fresh] } });
-    await change(list => list.map(q => (fresh.some(f => f.id === q.id) ? { ...q, sent: true } : q)));
-    bite.toast(`Sent ${fresh.length} question${fresh.length > 1 ? 's' : ''} to the agent`);
+    await app.post('store', { name: 'ping', value: { questions: [...waiting, ...sent] } });
+    await change(() => []);
+    bite.toast(`Sent ${sent.length} question${sent.length > 1 ? 's' : ''} to the agent`);
   }
 
   async function startQuestions() {
-    await load();
+    questions = (await app.post('store', { name: 'questions' })) ?? [];
+    draw();
     onBeat.push(() => { closeEditor(); draw(); });
-    window.addEventListener('focus', load);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
     const askKey = e => keysOf(COMMANDS.find(c => c.id === 'ask')).includes(keyOf(e));
     // Typing the key in a text field does not ask. Letting it go ends asking wherever the focus went.
     document.addEventListener('keydown', e => { if (askKey(e) && !e.target.closest('input, textarea, select')) held = true; });
