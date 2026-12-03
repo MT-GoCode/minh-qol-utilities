@@ -366,14 +366,36 @@
   }
 
   // Questions, in the app only. A reader pins one on the picture of a beat, and ping sends the new ones to the agent.
+  // questions.json owns them, and the agent clears answered ones there. So every change starts from the file, and the
+  // page reads it again when it comes back into view.
   let questions = [], asking = false, held = false, editor = null, askButton;
-  const marks = new Map();
-  const saveQuestions = () => app.post('store', { name: 'questions', value: questions });
+  const marks = new Map();  // question id -> its mark
   const setAsking = on => {
     asking = on;
     askButton.classList.toggle('on', on);
     root.classList.toggle('asking', on);
   };
+  const load = async () => {
+    questions = (await app.post('store', { name: 'questions' })) ?? [];
+    draw();
+  };
+  async function change(next) {
+    await load();
+    questions = next(questions);
+    await app.post('store', { name: 'questions', value: questions });
+    draw();
+  }
+
+  // The marks follow the list, and the question being written, which is not in it yet.
+  function draw() {
+    const shown = [...questions, ...(editor?.fresh ? [editor.q] : [])].filter(q => bite.beats.some(b => b.id === q.beat));
+    marks.forEach((m, id) => { if (!shown.some(q => q.id === id)) { m.remove(); marks.delete(id); } });
+    shown.forEach(q => {
+      if (!marks.has(q.id)) marks.set(q.id, mark(q));
+      marks.get(q.id).classList.toggle('on', q.beat === bite.beats[cur]?.id);
+      marks.get(q.id).classList.toggle('sent', q.sent);
+    });
+  }
 
   function mark(q) {
     const m = el('div', 'bite-q', '?'), x = el('button', 'bite-q-x', '×');
@@ -382,16 +404,12 @@
     Object.assign(m.style, { left: `${q.x * 100}%`, top: `${q.y * 100}%` });
     m.addEventListener('click', e => {
       e.stopPropagation();
-      if (e.target === x) drop(q); else edit(q, false);
+      if (e.target === x) drop(q.id);
+      else if (editor?.q.id !== q.id) edit(questions.find(o => o.id === q.id), false);
     });
     bite.beats.find(b => b.id === q.beat).concept.section.append(m);
-    marks.set(q, m);
-    showMarks();
+    return m;
   }
-  const showMarks = () => marks.forEach((m, q) => {
-    m.classList.toggle('on', q.beat === bite.beats[cur]?.id);
-    m.classList.toggle('sent', q.sent);
-  });
 
   // What the reader clicked, for the agent: the TeX of math, the words of a text, or else the kind of thing. Never the
   // text of a container, which runs together every label in it.
@@ -404,10 +422,8 @@
 
   function pin(section, e) {
     const r = section.getBoundingClientRect();
-    const q = { id: Date.now().toString(36), beat: bite.beats[cur].id, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height,
-      target: target(e.target), text: '', sent: false };
-    mark(q);
-    edit(q, true);
+    edit({ id: Date.now().toString(36), beat: bite.beats[cur].id, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height,
+      target: target(e.target), text: '', sent: false }, true);
   }
 
   function edit(q, fresh) {
@@ -416,15 +432,14 @@
     const no = el('button', 'bite-q-no', fresh ? 'Cancel' : 'Delete'), ok = el('button', 'bite-q-ok', 'Submit');
     text.value = q.text;
     text.placeholder = 'Your question';
-    const submit = () => {
+    const submit = async () => {
       if (!text.value.trim()) return;
-      Object.assign(q, { text: text.value.trim(), sent: false });
-      if (fresh) questions.push(q);
-      saveQuestions();
-      closeEditor(false);
+      const next = { ...q, text: text.value.trim(), sent: false };
+      await change(list => (list.some(o => o.id === q.id) ? list.map(o => (o.id === q.id ? next : o)) : [...list, next]));
+      closeEditor();
     };
     ok.addEventListener('click', submit);
-    no.addEventListener('click', () => drop(q));
+    no.addEventListener('click', () => drop(q.id));
     text.addEventListener('keydown', e => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit();
       if (e.key === 'Escape') closeEditor();
@@ -432,13 +447,14 @@
     row.append(no, ok);
     box.append(text, row);
     editor = { q, fresh, box };
+    draw();
     if (portrait) {
       const back = el('div', 'bite-q-back');
-      back.addEventListener('click', () => closeEditor());
+      back.addEventListener('click', closeEditor);
       box.classList.add('modal');
       document.body.append(back, box);
     } else {
-      const section = marks.get(q).parentElement, W = section.offsetWidth, H = section.offsetHeight;
+      const section = marks.get(q.id).parentElement, W = section.offsetWidth, H = section.offsetHeight;
       section.append(box);
       const x = q.x * W, y = q.y * H, w = box.offsetWidth, h = box.offsetHeight;
       // Under the mark, or over it when the section ends first, and never past either side.
@@ -448,42 +464,35 @@
   }
 
   // An open editor closes. A new question that was never submitted goes away with it.
-  function closeEditor(cancel = true) {
+  function closeEditor() {
     if (!editor) return;
-    const { q, fresh, box } = editor;
+    editor.box.remove();
     editor = null;
-    box.remove();
     document.querySelector('.bite-q-back')?.remove();
-    if (cancel && fresh) drop(q);
-    showMarks();
+    draw();
   }
 
-  function drop(q) {
-    if (editor?.q === q) closeEditor(false);
-    marks.get(q).remove();
-    marks.delete(q);
-    if (questions.includes(q)) {
-      questions = questions.filter(o => o !== q);
-      saveQuestions();
-    }
+  function drop(id) {
+    if (editor?.q.id === id) closeEditor();
+    if (questions.some(q => q.id === id)) change(list => list.filter(q => q.id !== id));
   }
 
   // The agent reads ping.json once. New questions join any it has not read yet.
   async function ping() {
+    await load();
     const fresh = questions.filter(q => !q.sent);
     if (!fresh.length) return bite.toast('No new questions');
     const waiting = (await app.post('store', { name: 'ping' }))?.questions ?? [];
     await app.post('store', { name: 'ping', value: { questions: [...waiting.filter(w => !fresh.some(f => f.id === w.id)), ...fresh] } });
-    fresh.forEach(q => { q.sent = true; });
-    saveQuestions();
-    showMarks();
+    await change(list => list.map(q => (fresh.some(f => f.id === q.id) ? { ...q, sent: true } : q)));
     bite.toast(`Sent ${fresh.length} question${fresh.length > 1 ? 's' : ''} to the agent`);
   }
 
   async function startQuestions() {
-    questions = (await app.post('store', { name: 'questions' })) ?? [];
-    questions.filter(q => bite.beats.some(b => b.id === q.beat)).forEach(mark);
-    onBeat.push(() => { closeEditor(); showMarks(); });
+    await load();
+    onBeat.push(() => { closeEditor(); draw(); });
+    window.addEventListener('focus', load);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
     const askKey = e => keysOf(COMMANDS.find(c => c.id === 'ask')).includes(keyOf(e));
     // Typing the key in a text field does not ask. Letting it go ends asking wherever the focus went.
     document.addEventListener('keydown', e => { if (askKey(e) && !e.target.closest('input, textarea, select')) held = true; });

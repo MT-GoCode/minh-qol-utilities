@@ -28,4 +28,7 @@ mkdir -p "$HOME/Applications"
 cp -R "$HERE/app/build/Bites.app" "$HOME/Applications/Bites.app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Bites.app"
 
+# A built page holds the runtime that built it, so every bite is built again with this one. A build runs two WebKits.
+ls "$HOME/bites" | sed -n 's/\.bite$//p' | xargs -P "$(( $(sysctl -n hw.ncpu) / 2 ))" -I{} "$HOME/.local/bin/bites" build {} | awk '/^built/'
+
 echo "bites: setup OK"

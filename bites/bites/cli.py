@@ -94,6 +94,18 @@ def cmd_listen(args) -> None:
         for n, q in enumerate(questions, 1):
             shot = bite / ".build/shots/light landscape" / f"{q['beat'].replace('/', ' ')}.png"
             print(f"\n{n}. At {q['beat']}, on \"{q['target']}\", {q['x']:.0%} across and {q['y']:.0%} down the picture ({shot}):\n   {q['text']}")
+        print(f"\nClear each one once you and Minh have discussed it: bites clear {bite.stem} {' '.join(q['id'] for q in questions)}")
+
+
+def cmd_clear(args) -> None:
+    """Takes answered questions off the bite. The app reads the file again when its tab comes back into view."""
+    file = _bite(args.slug, "bite.html") / "questions.json"
+    questions = json.loads(file.read_text()) if file.exists() else []
+    if missing := sorted(set(args.ids) - {q["id"] for q in questions}):
+        sys.exit(f"bites: {args.slug} has no question {' '.join(missing)}")
+    part = file.with_suffix(".part")
+    part.write_text(json.dumps([q for q in questions if q["id"] not in args.ids], indent=2))
+    os.replace(part, file)
 
 
 def main() -> None:
@@ -129,6 +141,10 @@ def main() -> None:
     lis = sub.add_parser("listen", help="wait for questions that Minh sends from Bites.app, and print them")
     lis.add_argument("slugs", nargs="*", help="none: any bite")
     lis.set_defaults(fn=cmd_listen)
+    cl = sub.add_parser("clear", help="take questions off a bite once they are answered")
+    cl.add_argument("slug")
+    cl.add_argument("ids", nargs="+", help="the ids that bites listen prints")
+    cl.set_defaults(fn=cmd_clear)
     args = p.parse_args()
     try:
         args.fn(args)

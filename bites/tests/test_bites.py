@@ -1224,12 +1224,36 @@ def test_listen_waits_for_a_ping_and_prints_it_once(home):
     listen = subprocess.Popen([CLI, "listen", "softmax"], stdout=subprocess.PIPE, text=True, env=env)
     time.sleep(2)
     assert listen.poll() is None
-    q = {"id": "1", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?", "sent": False}
+    q = {"id": "k9", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?", "sent": False}
     (bite / "ping.json").write_text(json.dumps({"questions": [q]}))
     out = listen.communicate(timeout=10)[0]
     assert "Minh sent 1 question about bite://softmax" in out and 'At softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down' in out and "Why e?" in out
     assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in out and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
-    assert not (bite / "ping.json").exists()
+    assert not (bite / "ping.json").exists() and out.strip().endswith("bites clear softmax k9")
+
+
+def test_clear_takes_off_the_questions_the_agent_answered(home):
+    bite = copy(home, "softmax")
+    (bite / "questions.json").write_text(json.dumps([{"id": i, "text": i} for i in ("a", "b", "c")]))
+    assert bites(home, "clear", "softmax", "a", "c").returncode == 0
+    assert json.loads((bite / "questions.json").read_text()) == [{"id": "b", "text": "b"}]
+    r = bites(home, "clear", "softmax", "b", "zz")
+    assert r.returncode != 0 and "no question zz" in r.stderr and len(json.loads((bite / "questions.json").read_text())) == 1
+
+
+def test_a_question_the_agent_clears_goes_away_and_an_open_tab_never_brings_it_back(home, browse):
+    example(home, "softmax")
+    a = {"id": "a", "beat": "softmax/scores", "x": 0.3, "y": 0.3, "target": "svg", "text": "one", "sent": True}
+    page = browse("softmax", app={"questions": [a, {**a, "id": "b", "x": 0.6, "text": "two"}]})
+    assert page.locator(".bite-q.on").count() == 2
+    page.evaluate("files.questions = files.questions.filter(q => q.id !== 'a')")  # bites clear, while the tab is open
+    page.click(".bite-q >> nth=1")
+    page.fill(".bite-q-edit textarea", "two, again")
+    page.click(".bite-q-ok")
+    page.wait_for_function("files.questions[0].text === 'two, again'")
+    assert [q["id"] for q in stored(page, "questions")] == ["b"] and page.locator(".bite-q").count() == 1
+    page.evaluate("files.questions = []; dispatchEvent(new Event('focus'))")
+    page.wait_for_function("!document.querySelector('.bite-q')")
 
 
 @pytest.mark.parametrize("flags, size, labels", [
