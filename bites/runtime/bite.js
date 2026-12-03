@@ -7,6 +7,8 @@
   const root = document.documentElement;
 
   const bite = window.bite = { ready: false, error: null, beats: [] };
+  // Bites.app sets this before the page runs. It keeps files for the page: the reader's questions and keys.
+  const app = window.biteApp;
 
   // Day or night where the page was built, unless ?mode= says otherwise.
   const query = new URLSearchParams(location.search), asked = query.get('mode');
@@ -193,7 +195,8 @@
     }
   }
 
-  let cur = -1, shown = null, playing = null, title, jump;
+  let cur = -1, shown = null, playing = null, title, jump, keysPanel;
+  const onBeat = [];
 
   function go(i, { instant = false } = {}) {
     i = Math.max(0, Math.min(bite.beats.length - 1, i));
@@ -218,53 +221,287 @@
       playing = c.tl.tweenFromTo(start, end, { repeat: loop ? -1 : 0 });
     }
     cur = i;
+    onBeat.forEach(f => f(b));
     title.replaceChildren(el('span', '', `${c.name} · ${b.name}`), el('span', '', `${i + 1}/${bite.beats.length}`));
     if (shown === b.id) return;  // WebKit allows 100 replaceState calls per 10 s
     shown = b.id;
     history.replaceState(null, '', `${address({})}#${b.id}`);
-    window.webkit?.messageHandlers.bite?.postMessage(b.id);
+    app?.post('bite', b.id);
   }
   bite.go = go;
 
+  const ICON = {
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>',
+    keys: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M7 14h10"/>',
+  };
+  const icon = name => `<svg viewBox="0 0 24 24">${ICON[name]}</svg>`;
+
   function makeBar() {
-    const nav = el('nav', 'bite-bar');
-    const btn = (cls, text, on) => { const b = el('button', cls, text); b.addEventListener('click', on); nav.append(b); return b; };
-    btn('bite-prev', '‹', () => go(cur - 1));
-    title = btn('bite-title', '', () => toggleJump());
-    btn('bite-next', '›', () => go(cur + 1));
-    btn('bite-replay', '↻', () => go(cur));
-    const native = window.webkit?.messageHandlers.copy;  // the app copies a bite:// link
-    if (native || navigator.clipboard) {
-      btn('bite-link', 'link', async () => {
-        if (native) return native.postMessage('');
+    const nav = el('nav', 'bite-bar'), left = el('div', 'bite-side left'), right = el('div', 'bite-side right');
+    const btn = (parent, cls, label, face, on) => {
+      const b = el('button', cls);
+      b.innerHTML = face;
+      b.title = b.ariaLabel = label;
+      b.addEventListener('click', on);
+      parent.append(b);
+      return b;
+    };
+    nav.append(left);
+    btn(nav, 'bite-prev', 'Previous beat', '‹', () => go(cur - 1));
+    title = btn(nav, 'bite-title', 'List of beats', '', () => toggle(jump));
+    btn(nav, 'bite-next', 'Next beat', '›', () => go(cur + 1));
+    btn(nav, 'bite-replay', 'Replay the beat', '↻', () => go(cur));
+    nav.append(right);
+    btn(right, 'bite-keys-open', 'Keys', icon('keys'), () => toggle(keysPanel));
+    if (app || navigator.clipboard) {
+      btn(right, 'bite-link', 'Copy the link to this beat', icon('link'), async () => {
+        if (app) return app.post('copy');  // the app copies a bite:// link
         await navigator.clipboard.writeText(location.origin + location.pathname + location.hash);
         bite.toast('Link copied');
       });
     }
-    btn('bite-moon', '☾', switchMode);
+    btn(right, 'bite-moon', 'Day or night', '☾', switchMode);
+    if (app) {
+      askButton = btn(left, 'bite-ask', 'Ask a question: then click on the picture', '?', () => setAsking(!asking));
+      btn(left, 'bite-ping', 'Send the questions to the agent', icon('send'), ping);
+    }
     document.body.append(nav);
-    jump = el('div', 'bite-jump');
+    jump = el('div', 'bite-jump bite-panel');
     concepts.forEach(c => {
-      jump.append(el('div', 'bite-jump-concept', c.name));
+      jump.append(el('div', 'bite-panel-head', c.name));
       bite.beats.filter(b => b.concept === c).forEach(b => {
         const item = el('button', 'bite-jump-beat', b.name);
-        item.addEventListener('click', () => { toggleJump(false); go(b.index); });
+        item.addEventListener('click', () => { toggle(jump, false); go(b.index); });
         jump.append(item);
       });
     });
-    document.body.append(jump);
+    keysPanel = el('div', 'bite-keys bite-panel');
+    document.body.append(jump, keysPanel);
   }
-  const toggleJump = (show = !jump.classList.contains('on')) => jump.classList.toggle('on', show);
+  // One panel at a time.
+  const toggle = (panel, show = !panel.classList.contains('on')) => {
+    [jump, keysPanel].forEach(p => p.classList.toggle('on', p === panel && show));
+    if (panel === keysPanel && show) drawKeys();
+  };
+
+  // Every key a reader has, in one table. A reader can change them: the app or the browser keeps the changes.
+  const COMMANDS = [
+    { id: 'next', name: 'Next beat', keys: ['ArrowRight', 'ArrowDown', ' ', 'PageDown'], run: () => go(cur + 1) },
+    { id: 'back', name: 'Previous beat', keys: ['ArrowLeft', 'ArrowUp', 'PageUp'], run: () => go(cur - 1) },
+    { id: 'first', name: 'First beat', keys: ['Home'], run: () => go(0) },
+    { id: 'last', name: 'Last beat', keys: ['End'], run: () => go(bite.beats.length - 1) },
+    { id: 'replay', name: 'Replay the beat', keys: ['r'], run: () => go(cur) },
+    { id: 'jump', name: 'List of beats', keys: ['g'], run: () => toggle(jump) },
+    { id: 'keys', name: 'This list of keys', keys: ['k'], run: () => toggle(keysPanel) },
+    { id: 'mode', name: 'Day or night', keys: ['d'], run: switchMode },
+    { id: 'close', name: 'Close a list, stop asking', keys: ['Escape'], run: () => { toggle(jump, false); if (asking) setAsking(false); } },
+    ...(app ? [{ id: 'ask', name: 'Hold, and click to ask a question', keys: ['q'] }] : []),
+  ];
+  const keyOf = e => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
+  const NAMES = { ' ': 'Space', ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', PageDown: 'PgDn', PageUp: 'PgUp', Escape: 'Esc' };
+  const keyName = k => NAMES[k] ?? (k.length === 1 ? k.toUpperCase() : k);
+  let custom = {}, menu = [], capture = null;
+  const keysOf = c => custom[c.id] ?? c.keys;
+  const saveKeys = () => (app ? app.post('keys', { op: 'page', value: custom }) : localStorage.setItem('bites-keys', JSON.stringify(custom)));
+
+  // The app's own keys, as {key, mods}: key is a lowercase letter, a digit, a sign, or left right up down tab.
+  const SIGN = { BracketLeft: '[', BracketRight: ']', Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", Minus: '-',
+    Equal: '=', Backquote: '`', Backslash: '\\', Tab: 'tab', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+  const codeKey = code => (/^Key.$/.test(code) ? code[3].toLowerCase() : /^Digit.$/.test(code) ? code[5] : SIGN[code]);
+  const MODS = [['control', '⌃', 'ctrlKey'], ['option', '⌥', 'altKey'], ['shift', '⇧', 'shiftKey'], ['command', '⌘', 'metaKey']];
+  const comboName = ({ key, mods }) => MODS.filter(([m]) => mods.includes(m)).map(([, s]) => s).join('') +
+    ({ left: '←', right: '→', up: '↑', down: '↓', tab: '⇥' }[key] ?? key.toUpperCase());
+
+  function drawKeys() {
+    const chip = (text, then) => {
+      const b = el('button', 'bite-chip', text);
+      b.addEventListener('click', () => {
+        b.textContent = 'press a key';
+        capture = async e => {
+          capture = null;
+          if (e.key !== 'Escape') await then(e);
+          drawKeys();
+        };
+      });
+      return b;
+    };
+    const row = (name, chips) => {
+      const r = el('div', 'bite-keys-row');
+      r.append(el('span', '', name), ...chips);
+      keysPanel.append(r);
+    };
+    keysPanel.replaceChildren(el('div', 'bite-panel-head', 'Keys'), el('div', 'bite-keys-hint', 'Click a key to change it. Backspace takes it away.'));
+    COMMANDS.forEach(c => row(c.name, [...keysOf(c), null].map(k => chip(k ? keyName(k) : '+', e => setKey(c, k, e)))));
+    if (app) {
+      keysPanel.append(el('div', 'bite-panel-head', 'Bites.app'));
+      const titles = [...new Set(menu.map(m => m.title))];
+      titles.forEach(t => row(t, menu.filter(m => m.title === t).map(m => chip(comboName(m), e => setMenuKey(m, e)))));
+    }
+    const reset = el('button', 'bite-chip', 'Reset all');
+    reset.addEventListener('click', async () => {
+      custom = {};
+      saveKeys();
+      if (app) menu = await app.post('keys', { op: 'reset' });
+      drawKeys();
+    });
+    keysPanel.append(reset);
+  }
+
+  // A page key is one key with no ⌘ ⌃ ⌥. It moves from any command that had it.
+  function setKey(c, old, e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return bite.toast('A page key is one key, without ⌘ ⌃ ⌥');
+    const key = e.key === 'Backspace' ? null : keyOf(e);
+    COMMANDS.forEach(o => { if (key && o !== c && keysOf(o).includes(key)) custom[o.id] = keysOf(o).filter(k => k !== key); });
+    const keys = keysOf(c).filter(k => k !== old && k !== key);
+    custom[c.id] = key ? [...keys, key] : keys;
+    saveKeys();
+  }
+
+  // An app key needs ⌘ or ⌃, so that it never takes a key that a page uses.
+  async function setMenuKey(m, e) {
+    const key = codeKey(e.code);
+    if (!(e.metaKey || e.ctrlKey) || !key) return bite.toast('An app key is ⌘ or ⌃ with a letter, a digit, a sign, an arrow or tab');
+    menu = await app.post('keys', { op: 'menu', id: m.id, key, mods: MODS.filter(([, , flag]) => e[flag]).map(([m]) => m) });
+  }
+
+  // Questions, in the app only. A reader pins one on the picture of a beat, and ping sends the new ones to the agent.
+  let questions = [], asking = false, held = false, editor = null, askButton;
+  const marks = new Map();
+  const saveQuestions = () => app.post('store', { name: 'questions', value: questions });
+  const setAsking = on => {
+    asking = on;
+    askButton.classList.toggle('on', on);
+    root.classList.toggle('asking', on);
+  };
+
+  function mark(q) {
+    const m = el('div', 'bite-q', '?'), x = el('button', 'bite-q-x', '×');
+    x.title = x.ariaLabel = 'Delete';
+    m.append(x);
+    Object.assign(m.style, { left: `${q.x * 100}%`, top: `${q.y * 100}%` });
+    m.addEventListener('click', e => {
+      e.stopPropagation();
+      if (e.target === x) drop(q); else edit(q, false);
+    });
+    bite.beats.find(b => b.id === q.beat).concept.section.append(m);
+    marks.set(q, m);
+    showMarks();
+  }
+  const showMarks = () => marks.forEach((m, q) => {
+    m.classList.toggle('on', q.beat === bite.beats[cur]?.id);
+    m.classList.toggle('sent', q.sent);
+  });
+
+  // What the reader clicked, for the agent: the TeX of math, the text of anything else, or the tag.
+  function target(n) {
+    const tex = n.closest('.katex')?.querySelector('annotation')?.textContent;
+    if (tex) return `$${tex}$`;
+    const text = (n.closest('figcaption, text, .bite-tex-abs, pre .line, button, p, li') ?? n).textContent.trim().replace(/\s+/g, ' ');
+    return text ? text.slice(0, 120) : n.tagName.toLowerCase();
+  }
+
+  function pin(section, e) {
+    const r = section.getBoundingClientRect();
+    const q = { id: Date.now().toString(36), beat: bite.beats[cur].id, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height,
+      target: target(e.target), text: '', sent: false };
+    mark(q);
+    edit(q, true);
+  }
+
+  function edit(q, fresh) {
+    closeEditor();
+    const box = el('div', 'bite-q-edit'), text = el('textarea'), row = el('div', 'bite-q-row');
+    const no = el('button', 'bite-q-no', fresh ? 'Cancel' : 'Delete'), ok = el('button', 'bite-q-ok', 'Submit');
+    text.value = q.text;
+    text.placeholder = 'Your question';
+    const submit = () => {
+      if (!text.value.trim()) return;
+      Object.assign(q, { text: text.value.trim(), sent: false });
+      if (fresh) questions.push(q);
+      saveQuestions();
+      closeEditor(false);
+    };
+    ok.addEventListener('click', submit);
+    no.addEventListener('click', () => drop(q));
+    text.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit();
+      if (e.key === 'Escape') closeEditor();
+    });
+    row.append(no, ok);
+    box.append(text, row);
+    editor = { q, fresh, box };
+    if (portrait) {
+      const back = el('div', 'bite-q-back');
+      back.addEventListener('click', () => closeEditor());
+      box.classList.add('modal');
+      document.body.append(back, box);
+    } else {
+      const section = marks.get(q).parentElement, W = section.offsetWidth, H = section.offsetHeight;
+      section.append(box);
+      const x = q.x * W, y = q.y * H, w = box.offsetWidth, h = box.offsetHeight;
+      // Under the mark, or over it when the section ends first, and never past either side.
+      Object.assign(box.style, { left: `${Math.max(8, Math.min(x - 22, W - w - 8))}px`, top: `${y + 22 + h <= H - 8 ? y + 22 : Math.max(8, y - 22 - h)}px` });
+    }
+    text.focus();
+  }
+
+  // An open editor closes. A new question that was never submitted goes away with it.
+  function closeEditor(cancel = true) {
+    if (!editor) return;
+    const { q, fresh, box } = editor;
+    editor = null;
+    box.remove();
+    document.querySelector('.bite-q-back')?.remove();
+    if (cancel && fresh) drop(q);
+    showMarks();
+  }
+
+  function drop(q) {
+    if (editor?.q === q) closeEditor(false);
+    marks.get(q).remove();
+    marks.delete(q);
+    if (questions.includes(q)) {
+      questions = questions.filter(o => o !== q);
+      saveQuestions();
+    }
+  }
+
+  // The agent reads ping.json once. New questions join any it has not read yet.
+  async function ping() {
+    const fresh = questions.filter(q => !q.sent);
+    if (!fresh.length) return bite.toast('No new questions');
+    const waiting = (await app.post('store', { name: 'ping' }))?.questions ?? [];
+    await app.post('store', { name: 'ping', value: { questions: [...waiting.filter(w => !fresh.some(f => f.id === w.id)), ...fresh] } });
+    fresh.forEach(q => { q.sent = true; });
+    saveQuestions();
+    showMarks();
+    bite.toast(`Sent ${fresh.length} question${fresh.length > 1 ? 's' : ''} to the agent`);
+  }
+
+  async function startQuestions() {
+    questions = (await app.post('store', { name: 'questions' })) ?? [];
+    questions.filter(q => bite.beats.some(b => b.id === q.beat)).forEach(mark);
+    onBeat.push(() => { closeEditor(); showMarks(); });
+    const askKey = e => keysOf(COMMANDS.find(c => c.id === 'ask')).includes(keyOf(e));
+    // Typing the key in a text field does not ask. Letting it go ends asking wherever the focus went.
+    document.addEventListener('keydown', e => { if (askKey(e) && !e.target.closest('input, textarea, select')) held = true; });
+    document.addEventListener('keyup', e => { if (askKey(e)) held = false; });
+    window.addEventListener('blur', () => { held = false; });
+    // Capture: a click that asks is not also a click on the bite.
+    document.addEventListener('click', e => {
+      const section = e.target.closest('body > section.on');
+      if (!(asking || held) || !section || e.target.closest('.bite-q, .bite-q-edit')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pin(section, e);
+    }, true);
+  }
 
   function onKey(e) {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
-    const act = {
-      ArrowRight: () => go(cur + 1), ArrowDown: () => go(cur + 1), ' ': () => go(cur + 1), PageDown: () => go(cur + 1),
-      ArrowLeft: () => go(cur - 1), ArrowUp: () => go(cur - 1), PageUp: () => go(cur - 1),
-      r: () => go(cur), g: () => toggleJump(), d: switchMode, Escape: () => toggleJump(false),
-      Home: () => go(0), End: () => go(bite.beats.length - 1),
-    }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    if (act) { e.preventDefault(); act(); }
+    const c = COMMANDS.find(o => o.run && keysOf(o).includes(keyOf(e)));
+    if (c) { e.preventDefault(); c.run(); }
   }
 
   // A quick drag of one finger turns the page. A long press still selects text, and an element that handles
@@ -343,7 +580,17 @@
     const ids = bite.beats.map(b => b.id);
     const dup = ids.find((id, k) => ids.indexOf(id) !== k);
     if (dup) fail(`two beats share the link name "${dup}"`);
+    if (app) ({ page: custom, menu } = await app.post('keys', { op: 'get' }));
+    else custom = JSON.parse(localStorage.getItem('bites-keys') ?? '{}');
     makeBar();
+    if (app) await startQuestions();
+    // A key that the keys list waits for goes to it alone.
+    window.addEventListener('keydown', e => {
+      if (!capture || ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;  // a modifier waits for its key
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      capture(e);
+    }, true);
     document.addEventListener('keydown', onKey);
     document.addEventListener('touchstart', onTouchStart, { passive: true });
     document.addEventListener('touchend', onTouchEnd, { passive: true });

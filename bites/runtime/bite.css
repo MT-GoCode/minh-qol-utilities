@@ -55,42 +55,86 @@ pre.code span { font-weight: inherit !important; font-style: inherit !important;
 .bite-tex-abs { position: absolute; white-space: nowrap; line-height: 1; pointer-events: auto; }
 .bite-tex-abs .katex { font-size: 1em; }
 
-/* The link and the moon lie in the right padding, and the left one keeps the rest centered. */
+/* The two sides of the bar lie in its padding, so the middle stays centered. */
 .bite-bar {
-  flex: 0 0 44px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 120px;
+  flex: 0 0 44px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 150px;
   border-top: 1px solid var(--grid); font: 14px 'Inter', system-ui, sans-serif; position: relative;
 }
 .bite-bar button {
   font: inherit; color: inherit; background: none; border: 0; border-radius: 6px;
   padding: 4px 12px; cursor: pointer;
 }
-.bite-bar button:hover, .bite-jump-beat:hover { outline: 1px solid var(--grid); }
+.bite-bar button:hover, .bite-jump-beat:hover, .bite-chip:hover { outline: 1px solid var(--grid); }
 .bite-prev, .bite-next, .bite-replay { font-size: 18px !important; line-height: 1; }
-.bite-moon, .bite-link { position: absolute; right: 16px; opacity: .4; }
-.bite-link { right: 62px; opacity: .7; }
+.bite-side { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; gap: 2px; }
+.bite-side.left { left: 8px; }
+.bite-side.right { right: 8px; }
+.bite-side button { padding: 4px 9px; opacity: .6; }
+.bite-bar svg { display: block; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .bite-moon { font-size: 16px !important; }
 :root.dark .bite-moon { opacity: 1; }
+.bite-ask { font-weight: 700; }
+.bite-ask.on { opacity: 1; background: light-dark(#1e8a46, #3fbf6d) !important; color: var(--bg) !important; }
 /* A long name is cut, the beat count never. */
 .bite-title { display: flex; justify-content: center; min-width: 18em; white-space: nowrap; }
 .bite-title :first-child { overflow: hidden; text-overflow: ellipsis; }
 .bite-title :last-child { margin-left: .6em; opacity: .55; }
-:root.portrait .bite-bar { justify-content: flex-start; padding-left: 0; }
-:root.portrait .bite-bar button { padding: 4px 8px; }
+:root.portrait .bite-bar { justify-content: flex-start; padding: 0 4px; }
+:root.portrait .bite-bar button { padding: 4px 7px; }
+:root.portrait .bite-side { position: static; }
+:root.portrait .bite-side.right { margin-left: auto; }
 :root.portrait .bite-title { min-width: 0; }
 @media (pointer: coarse) { .bite-prev, .bite-next { display: none; } }
 
-.bite-jump {
-  display: none; position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
-  max-height: 480px; overflow: auto; min-width: 22em; padding: 8px;
+.bite-panel {
+  display: none; position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 5;
+  max-height: 480px; max-width: calc(100% - 16px); box-sizing: border-box; overflow: auto; min-width: 22em; padding: 8px;
   background: var(--bg); border: 1px solid var(--grid); border-radius: 10px;
   font: 14px 'Inter', system-ui, sans-serif;
 }
-.bite-jump.on { display: block; }
-.bite-jump-concept { padding: 8px 10px 2px; font-weight: 600; }
+.bite-panel.on { display: block; }
+.bite-panel-head { padding: 8px 10px 2px; font-weight: 600; }
 .bite-jump-beat {
   display: block; width: 100%; text-align: left; font: inherit; color: inherit;
   background: none; border: 0; border-radius: 6px; padding: 4px 10px 4px 22px; cursor: pointer;
 }
+.bite-keys { min-width: 30em; }
+.bite-keys-hint { padding: 0 10px 6px; opacity: .6; }
+.bite-keys-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 2px 10px; }
+.bite-keys-row > span { flex: 1 0 12em; }
+.bite-chip {
+  font: 13px 'Inter', system-ui, sans-serif; color: inherit; background: none; cursor: pointer;
+  border: 1px solid var(--grid); border-radius: 6px; padding: 2px 8px; min-width: 2em;
+}
+.bite-keys > .bite-chip { margin: 8px 10px 2px; }
+
+/* A question: a square with ? where the reader clicked, and its editor under it. */
+:root.asking body > section { cursor: help; }
+.bite-q {
+  display: none; position: absolute; z-index: 3; width: 28px; height: 28px; transform: translate(-50%, -50%);
+  align-items: center; justify-content: center; border-radius: 7px; cursor: pointer;
+  background: var(--ink); color: var(--bg); font: 700 16px 'Inter', system-ui, sans-serif;
+}
+.bite-q.on { display: flex; }
+.bite-q.sent { opacity: .45; }
+.bite-q-x {
+  position: absolute; top: -8px; right: -8px; width: 16px; height: 16px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--bg); background: var(--ink); color: var(--bg); font: 11px/1 'Inter', system-ui, sans-serif; cursor: pointer;
+}
+.bite-q-edit {
+  position: absolute; z-index: 4; width: 300px; box-sizing: border-box; padding: 10px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--grid); box-shadow: 0 6px 24px rgb(0 0 0 / .18);
+  font: 14px 'Inter', system-ui, sans-serif;
+}
+.bite-q-edit.modal { position: fixed; left: 16px; right: 16px; top: 22%; width: auto; z-index: 31; }
+.bite-q-back { position: fixed; inset: 0; z-index: 30; background: rgb(0 0 0 / .35); }
+.bite-q-edit textarea {
+  display: block; width: 100%; box-sizing: border-box; min-height: 5.5em; resize: vertical; padding: 6px 8px;
+  font: inherit; color: inherit; background: none; border: 1px solid var(--grid); border-radius: 6px;
+}
+.bite-q-row { display: flex; justify-content: space-between; margin-top: 8px; }
+.bite-q-row button { font: inherit; color: inherit; background: none; border: 1px solid var(--grid); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+.bite-q-ok { background: var(--ink) !important; color: var(--bg) !important; border-color: var(--ink) !important; }
 
 .bite-toast {
   position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);

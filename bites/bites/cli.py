@@ -2,6 +2,7 @@ import argparse
 import base64
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -79,6 +80,22 @@ def cmd_ls(args) -> None:
         print(f"{slug:32} {n:3} beats  {when:>4}  {title}")
 
 
+def cmd_listen(args) -> None:
+    """Waits for a ping from Bites.app, prints the questions it sent and takes them, so each ping is read once."""
+    named = [_bite(s, "bite.html") for s in args.slugs]
+    while not (pings := [b / "ping.json" for b in named or HOME.glob("*.bite") if (b / "ping.json").exists()]):
+        time.sleep(1)
+    for ping in pings:
+        bite = ping.parent
+        read = bite / ".build/ping.json"
+        os.replace(ping, read)  # a ping the app writes from now on is a new file
+        questions = json.loads(read.read_text())["questions"]
+        print(f"Minh sent {len(questions)} question{'s' * (len(questions) > 1)} about bite://{bite.stem}:")
+        for n, q in enumerate(questions, 1):
+            shot = bite / ".build/shots/light landscape" / f"{q['beat'].replace('/', ' ')}.png"
+            print(f"\n{n}. At {q['beat']}, on \"{q['target']}\", {q['x']:.0%} across and {q['y']:.0%} down the picture ({shot}):\n   {q['text']}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bites", description="Build and open bites in ~/bites.")
     sub = p.add_subparsers(required=True)
@@ -109,6 +126,9 @@ def main() -> None:
     ls = sub.add_parser("ls", help="list bites, newest first")
     ls.add_argument("words", nargs="*", help="words that must all appear in slug, title or tags")
     ls.set_defaults(fn=cmd_ls)
+    lis = sub.add_parser("listen", help="wait for questions that Minh sends from Bites.app, and print them")
+    lis.add_argument("slugs", nargs="*", help="none: any bite")
+    lis.set_defaults(fn=cmd_listen)
     args = p.parse_args()
     try:
         args.fn(args)

@@ -104,10 +104,12 @@ def browse(home):
     with sync_playwright() as p:
         browser = p.webkit.launch()
 
-        def page(name="t", mode="light", size=(1280, 800), at=None):
+        def page(name="t", mode="light", size=(1280, 800), at=None, app=None):
             tab = browser.new_page(viewport={"width": size[0], "height": size[1]})
             if at:
                 tab.clock.set_fixed_time(at)
+            if app is not None:
+                tab.add_init_script(FAKE_APP % json.dumps(app))
             tab.goto((home / f"{name}.bite/index.html").as_uri() + (f"?mode={mode}" if mode else ""))
             tab.wait_for_function("bite.ready")
             return tab
@@ -115,6 +117,27 @@ def browse(home):
         page.browser = browser
         yield page
         browser.close()
+
+
+# What Bites.app gives a page, as its Swift handlers do it: files beside the bite, and the keys.
+FAKE_APP = """(() => {
+  const files = %s, keys = { page: {}, menu: [{ id: 'File/Reopen Closed Tab/0', title: 'Reopen Closed Tab', key: 't', mods: ['shift', 'command'] }] };
+  window.posted = [];
+  window.files = files;
+  window.biteApp = { post: async (name, body = {}) => {
+    window.posted.push([name, JSON.parse(JSON.stringify(body))]);
+    if (name === 'store') {
+      if (!('value' in body)) return files[body.name] ?? null;
+      files[body.name] = JSON.parse(JSON.stringify(body.value));
+      return null;
+    }
+    if (name === 'keys') {
+      if (body.op === 'page') keys.page = body.value;
+      if (body.op === 'menu') Object.assign(keys.menu.find(m => m.id === body.id), { key: body.key, mods: body.mods });
+      return body.op === 'get' ? keys : keys.menu;
+    }
+  } };
+})()"""
 
 
 @pytest.fixture
@@ -1033,6 +1056,169 @@ def test_the_beat_count_is_whole_in_a_narrow_window_with_a_mouse(home, browse):
     assert page.inner_text(".bite-title :last-child") == "1/1" and count[0] < count[1] <= title[1] <= link[0]
 
 
+def test_the_app_alone_has_ask_and_ping_and_the_link_is_an_icon(home, browse):
+    example(home, "softmax")
+    web, app = browse("softmax"), browse("softmax", app={})
+    assert web.locator(".bite-ask, .bite-ping").count() == 0
+    ask, ping, title = app.evaluate("['.bite-ask', '.bite-ping', '.bite-title'].map(n => document.querySelector(n).getBoundingClientRect().x)")
+    assert ask < ping < title and app.is_visible(".bite-ask") and app.is_visible(".bite-ping")
+    assert web.inner_text(".bite-link") == "" and web.locator(".bite-link svg").count() == 1
+
+
+def ask_at(page, x, y, text=None):
+    """Clicks the picture at (x, y) in ask mode, and submits the text if there is one."""
+    page.mouse.click(x, y)
+    if text is not None:
+        page.fill(".bite-q-edit textarea", text)
+        page.click(".bite-q-ok")
+
+
+def stored(page, name):
+    return page.evaluate(f"files[{json.dumps(name)}] ?? null")
+
+
+def test_a_question_is_pinned_where_the_reader_clicks_on_its_beat_and_kept(home, browse):
+    example(home, "softmax")
+    page = browse("softmax", app={})
+    page.click(".bite-ask")
+    assert page.evaluate("document.querySelector('.bite-ask').classList.contains('on')")
+    box = page.evaluate("(() => { const b = document.querySelector('svg.stage').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()")
+    ask_at(page, *box, "Why these four?")
+    mark = page.evaluate("(() => { const b = document.querySelector('.bite-q.on').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()")
+    assert mark == pytest.approx(box, abs=1)
+    [q] = stored(page, "questions")
+    assert q["beat"] == "softmax/scores" and q["text"] == "Why these four?" and q["sent"] is False and q["target"]
+    section = page.evaluate("(() => { const b = document.querySelector('section.on').getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; })()")
+    assert [q["x"], q["y"]] == pytest.approx([(box[0] - section[0]) / section[2], (box[1] - section[1]) / section[3]], abs=0.002)
+    caption = page.evaluate("(() => { const b = document.querySelector('figcaption.on').getBoundingClientRect(); return [b.x + 10, b.y + 10]; })()")
+    page.mouse.click(*caption)  # asks, and does not turn the page
+    assert page.evaluate("location.hash") == "#softmax/scores" and page.is_visible(".bite-q-edit")
+    page.keyboard.press("Escape")  # in the editor: a new question goes away
+    page.click(".bite-ask")
+    page.keyboard.press("ArrowRight")
+    assert page.locator(".bite-q.on").count() == 0
+    page.keyboard.press("ArrowLeft")
+    assert page.locator(".bite-q.on").count() == 1 and len(stored(page, "questions")) == 1
+    again = browse("softmax", app={"questions": stored(page, "questions")})
+    assert again.locator(".bite-q.on").count() == 1
+
+
+def test_q_held_asks_and_cancel_delete_and_the_corner_x_take_a_question_away(home, browse):
+    example(home, "softmax")
+    page = browse("softmax", app={})
+    page.keyboard.down("q")
+    page.mouse.click(500, 300)
+    page.keyboard.up("q")
+    assert page.inner_text(".bite-q-no") == "Cancel"
+    page.click(".bite-q-no")
+    assert page.locator(".bite-q").count() == 0 and stored(page, "questions") is None
+    page.mouse.click(400, 300)  # q went up in the editor, and asking ended there too
+    assert page.locator(".bite-q, .bite-q-edit").count() == 0
+    page.keyboard.down("q")
+    ask_at(page, 500, 300, "first")
+    page.keyboard.up("q")
+    page.mouse.click(400, 300)  # not asking now: a click on the picture adds nothing
+    assert page.locator(".bite-q").count() == 1
+    page.click(".bite-q")
+    assert page.inner_text(".bite-q-no") == "Delete" and page.input_value(".bite-q-edit textarea") == "first"
+    page.fill(".bite-q-edit textarea", "second")
+    page.keyboard.press("Meta+Enter")
+    assert [q["text"] for q in stored(page, "questions")] == ["second"]
+    page.click(".bite-q")
+    page.click(".bite-q-no")
+    assert stored(page, "questions") == [] and page.locator(".bite-q").count() == 0
+    page.keyboard.down("q")
+    ask_at(page, 500, 300, "third")
+    page.keyboard.up("q")
+    page.click(".bite-q-x")
+    assert stored(page, "questions") == [] and page.locator(".bite-q, .bite-q-edit").count() == 0
+
+
+@pytest.mark.parametrize("size, at", [((1280, 800), (1250, 600)), ((1280, 800), (40, 60)), ((450, 800), (420, 560))])
+def test_the_editor_stays_in_the_window_and_is_a_modal_in_portrait(home, browse, size, at):
+    example(home, "softmax")
+    page = browse("softmax", size=size, app={})
+    page.click(".bite-ask")
+    page.mouse.click(*at)
+    l, t, r, b = page.evaluate("(() => { const b = document.querySelector('.bite-q-edit').getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; })()")
+    assert 0 <= l and r <= size[0] and 0 <= t and b <= size[1] - 44
+    assert page.evaluate("document.querySelector('.bite-q-edit').classList.contains('modal')") is (size[0] < size[1])
+
+
+def test_ping_sends_new_questions_once_and_keeps_those_the_agent_has_not_read(home, browse):
+    example(home, "softmax")
+    page = browse("softmax", app={})
+    page.click(".bite-ask")
+    ask_at(page, 500, 300, "a")
+    ask_at(page, 600, 300, "b")
+    page.click(".bite-ping")
+    page.wait_for_function("files.ping")
+    assert [q["text"] for q in stored(page, "ping")["questions"]] == ["a", "b"]
+    assert all(q["sent"] for q in stored(page, "questions")) and page.locator(".bite-q.sent").count() == 2
+    page.click(".bite-ping")
+    page.wait_for_selector(".bite-toast:has-text('No new questions')")
+    ask_at(page, 700, 300, "c")
+    page.click(".bite-ping")
+    page.wait_for_function("files.ping.questions.length === 3")  # the agent has read nothing yet
+    page.evaluate("delete files.ping")  # the agent reads it
+    page.click(".bite-q >> nth=0")
+    page.fill(".bite-q-edit textarea", "a, again")
+    page.click(".bite-q-ok")
+    page.click(".bite-ping")
+    page.wait_for_function("files.ping")
+    assert [q["text"] for q in stored(page, "ping")["questions"]] == ["a, again"]
+
+
+def test_the_keys_list_shows_every_key_and_changes_them(home, browse):
+    example(home, "softmax")
+    page = browse("softmax")
+    page.keyboard.press("k")
+    assert page.is_visible(".bite-keys") and "Next beat" in page.inner_text(".bite-keys") and "Bites.app" not in page.inner_text(".bite-keys")
+    next_row = ".bite-keys-row:has-text('Next beat') .bite-chip"
+    page.click(f"{next_row} >> nth=0")
+    page.keyboard.press("r")  # the replay key moves to next
+    chips = lambda name: page.locator(f".bite-keys-row:has-text('{name}') .bite-chip").all_inner_texts()
+    assert chips("Next beat") == ["↓", "Space", "PgDn", "R", "+"] and chips("Replay") == ["+"]
+    page.keyboard.press("Escape")
+    page.keyboard.press("ArrowRight")
+    assert page.evaluate("location.hash") == "#softmax/scores"  # it took the place of →
+    page.keyboard.press("r")
+    assert page.evaluate("location.hash") == "#softmax/exponentiate"
+    page.reload()
+    page.wait_for_function("bite.ready")
+    page.keyboard.press("r")
+    assert page.evaluate("location.hash") == "#softmax/normalize"  # the browser keeps them
+    page.keyboard.press("k")
+    page.click(".bite-keys > .bite-chip")  # reset all
+    page.keyboard.press("ArrowLeft")
+    assert page.evaluate("location.hash") == "#softmax/exponentiate"
+    page.click(".bite-keys-row:has-text('Day or night') .bite-chip >> nth=0")
+    page.keyboard.press("Meta+d")
+    assert page.wait_for_selector(".bite-toast:has-text('without')")
+    app = browse("softmax", app={})
+    app.keyboard.press("k")
+    assert "Bites.app" in app.inner_text(".bite-keys") and app.inner_text(".bite-keys-row:has-text('Reopen Closed Tab') .bite-chip") == "⇧⌘T"
+    app.click(".bite-keys-row:has-text('Reopen Closed Tab') .bite-chip")
+    app.keyboard.press("Meta+Shift+Y")
+    app.wait_for_function("posted.some(([n, b]) => b.op === 'menu')")
+    assert app.evaluate("posted.find(([n, b]) => b.op === 'menu')[1]") == {"op": "menu", "id": "File/Reopen Closed Tab/0", "key": "y", "mods": ["shift", "command"]}
+    assert app.inner_text(".bite-keys-row:has-text('Reopen Closed Tab') .bite-chip") == "⇧⌘Y"
+
+
+def test_listen_waits_for_a_ping_and_prints_it_once(home):
+    bite = example(home, "softmax")
+    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    listen = subprocess.Popen([CLI, "listen", "softmax"], stdout=subprocess.PIPE, text=True, env=env)
+    time.sleep(2)
+    assert listen.poll() is None
+    q = {"id": "1", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?", "sent": False}
+    (bite / "ping.json").write_text(json.dumps({"questions": [q]}))
+    out = listen.communicate(timeout=10)[0]
+    assert "Minh sent 1 question about bite://softmax" in out and 'At softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down' in out and "Why e?" in out
+    assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in out and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
+    assert not (bite / "ping.json").exists()
+
+
 @pytest.mark.parametrize("flags, size, labels", [
     ([], (1288, 464), 1),
     (["--orientation", "portrait"], (728, 704), 1),
@@ -1293,6 +1479,30 @@ def test_app_keeps_one_tab_per_bite_and_restores_tabs_in_order(app):
     file.write_text(json.dumps(["bite://deleted#a/b", *links]))  # restore drops the dead link and saves the rest
     launch()
     assert session(links) == links
+
+
+def test_the_app_marks_its_pages_keeps_their_files_and_changes_its_keys(app):
+    home, launch, quit_app, send, session = app
+    script = """<script>if (window.biteApp) addEventListener('load', async () => {
+      await new Promise(r => { const t = setInterval(() => { if (bite.ready) { clearInterval(t); r(); } }, 50); });
+      await biteApp.post('keys', { op: 'reset' });
+      const { menu } = await biteApp.post('keys', { op: 'get' });
+      const reopen = menu.find(m => m.title === 'Reopen Closed Tab');
+      const moved = (await biteApp.post('keys', { op: 'menu', id: reopen.id, key: 'y', mods: ['shift', 'command'] })).find(m => m.id === reopen.id);
+      const refused = await biteApp.post('store', { name: '../x', value: 1 }).then(() => null, e => String(e));
+      await biteApp.post('store', { name: 'questions', value: { reopen, moved, refused, ask: !!document.querySelector('.bite-ask'),
+        next: menu.filter(m => m.title === 'Show Next Tab').map(m => [m.key, m.mods.join(' ')]).sort() } });
+    });</script>"""
+    write(home / "bites", html(script), "files")
+    build(home / "bites", "files")
+    launch(home / "bites/files.bite")
+    file, deadline = home / "bites/files.bite/questions.json", time.time() + 20
+    while not file.exists() and time.time() < deadline:
+        time.sleep(0.2)
+    got = json.loads(file.read_text())
+    assert got["ask"] is True and got["refused"] and not (home / "bites/x.json").exists()
+    assert (got["reopen"]["key"], got["reopen"]["mods"], got["moved"]["key"]) == ("t", ["shift", "command"], "y")
+    assert got["next"] == [["]", "shift command"], ["right", "option command"], ["tab", "control"]]
 
 
 def test_a_link_that_launches_the_app_wins_over_the_restored_session(app):

@@ -23,6 +23,11 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
     override func makeWindowControllers() {
         let config = WKWebViewConfiguration()
         for name in BeatListener.names { config.userContentController.add(BeatListener(self), name: name) }
+        for name in Files.names { config.userContentController.addScriptMessageHandler(Files(self), contentWorld: .page, name: name) }
+        // The mark the runtime routes on: this page runs in the app, which keeps its files.
+        config.userContentController.addUserScript(WKUserScript(
+            source: "window.biteApp = { post: (name, body = {}) => window.webkit.messageHandlers[name].postMessage(body) };",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         let window = Bites.tab()
@@ -75,7 +80,7 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
     }
 
     override func close() {
-        for name in BeatListener.names { webView?.configuration.userContentController.removeScriptMessageHandler(forName: name) }
+        for name in BeatListener.names + Files.names { webView?.configuration.userContentController.removeScriptMessageHandler(forName: name) }
         super.close()
         Session.save()
     }
@@ -97,5 +102,29 @@ private final class BeatListener: NSObject, WKScriptMessageHandler {
     init(_ doc: BiteDocument) { self.doc = doc }
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "copy" { doc?.copyBiteLink(nil) } else { doc?.beatChanged(message.body as! String) }
+    }
+}
+
+/// The page's files. "store" reads or writes questions.json and ping.json beside the bite. "keys" reads and
+/// changes the reader's keys: the page's own, and the app's menu keys.
+private final class Files: NSObject, WKScriptMessageHandlerWithReply {
+    static let names = ["store", "keys"]
+    static let stored: Set<String> = ["questions", "ping"]
+    weak var doc: BiteDocument?
+    init(_ doc: BiteDocument) { self.doc = doc }
+
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        let body = message.body as! [String: Any]
+        if message.name == "keys" { return replyHandler(Keys.handle(body), nil) }
+        let name = body["name"] as! String
+        guard Self.stored.contains(name), let folder = doc?.fileURL else { return replyHandler(nil, "no file \(name)") }
+        let file = folder.appendingPathComponent("\(name).json")
+        if let value = body["value"] {
+            try! JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]).write(to: file, options: .atomic)
+            replyHandler(nil, nil)
+        } else {
+            replyHandler((try? Data(contentsOf: file)).map { try! JSONSerialization.jsonObject(with: $0) }, nil)
+        }
     }
 }

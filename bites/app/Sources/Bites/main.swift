@@ -121,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = true
         NSApp.mainMenu = makeMenu()
+        Keys.adopt(NSApp.mainMenu!)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -223,6 +224,76 @@ private func makeMenu() -> NSMenu {
         hidden(item("Show Next Tab", "selectNextTab:", "\t", .control)),
     ] + (1...9).map { hidden(item($0 == 9 ? "Show Last Tab" : "Show Tab \($0)", "showTab:", "\($0)"), tag: $0) })
     return main
+}
+
+/// The reader's keys. Menu keys go to the page as {id, title, key, mods}: key is a lowercase letter, a digit, a sign,
+/// or left right up down tab, and mods are among control option shift command. Changes are kept in UserDefaults.
+enum Keys {
+    private static var items: [String: NSMenuItem] = [:], defaults: [String: [String: Any]] = [:]
+    private static let arrows = ["left": NSLeftArrowFunctionKey, "right": NSRightArrowFunctionKey, "up": NSUpArrowFunctionKey, "down": NSDownArrowFunctionKey]
+    private static let flags: [(String, NSEvent.ModifierFlags)] = [("control", .control), ("option", .option), ("shift", .shift), ("command", .command)]
+
+    /// Names every menu item that has a key, keeps its key as the default, and applies the reader's changes.
+    static func adopt(_ menu: NSMenu, path: String = "") {
+        var seen: [String: Int] = [:]
+        for item in menu.items {
+            if let sub = item.submenu { adopt(sub, path: item.title) }
+            guard !item.keyEquivalent.isEmpty else { continue }
+            let name = "\(path)/\(item.title)", n = seen[name, default: 0]
+            seen[name] = n + 1
+            let id = "\(name)/\(n)"
+            items[id] = item
+            defaults[id] = combo(item)
+            if let saved = (UserDefaults.standard.dictionary(forKey: "menuKeys") ?? [:])[id] as? [String: Any] { apply(saved, to: item) }
+        }
+    }
+
+    static func handle(_ body: [String: Any]) -> Any {
+        let saved = UserDefaults.standard.dictionary(forKey: "menuKeys") ?? [:]
+        switch body["op"] as! String {
+        case "page":
+            UserDefaults.standard.set(body["value"], forKey: "pageKeys")
+            return NSNull()
+        case "menu":
+            let id = body["id"] as! String, combo: [String: Any] = ["key": body["key"]!, "mods": body["mods"]!]
+            // A key moves: an item that had it gets its own default back.
+            let had = items.filter { $0.key != id && Self.combo($0.value) as NSDictionary == combo as NSDictionary }.map(\.key)
+            had.forEach { apply(defaults[$0]!, to: items[$0]!) }
+            apply(combo, to: items[id]!)
+            UserDefaults.standard.set(saved.filter { !had.contains($0.key) }.merging([id: combo]) { $1 }, forKey: "menuKeys")
+        case "reset":
+            items.forEach { apply(defaults[$0.key]!, to: $0.value) }
+            UserDefaults.standard.removeObject(forKey: "menuKeys")
+        default:
+            break
+        }
+        return body["op"] as! String == "get"
+            ? ["page": UserDefaults.standard.dictionary(forKey: "pageKeys") ?? [:], "menu": list()]
+            : list()
+    }
+
+    private static func list() -> [[String: Any]] {
+        items.sorted { $0.key < $1.key }.map { id, item in combo(item).merging(["id": id, "title": item.title]) { $1 } }
+    }
+
+    private static func combo(_ item: NSMenuItem) -> [String: Any] {
+        var key = item.keyEquivalent, mods = item.keyEquivalentModifierMask
+        if let arrow = arrows.first(where: { String(UnicodeScalar(UInt16($0.value))!) == key }) { key = arrow.key }
+        else if key == "\t" { key = "tab" }
+        else if key == String(UnicodeScalar(UInt16(NSBackTabCharacter))!) { key = "tab"; mods.insert(.shift) }
+        else if key != key.lowercased() { key = key.lowercased(); mods.insert(.shift) }  // an uppercase letter is Shift and the letter
+        return ["key": key, "mods": flags.filter { mods.contains($0.1) }.map(\.0)]
+    }
+
+    private static func apply(_ combo: [String: Any], to item: NSMenuItem) {
+        let key = combo["key"] as! String, names = combo["mods"] as! [String]
+        var mods = NSEvent.ModifierFlags(flags.filter { names.contains($0.0) }.map(\.1))
+        if let arrow = arrows[key] { item.keyEquivalent = String(UnicodeScalar(UInt16(arrow))!) }
+        else if key == "tab" { item.keyEquivalent = mods.contains(.shift) ? String(UnicodeScalar(UInt16(NSBackTabCharacter))!) : "\t" }
+        else if key.first!.isLetter && mods.contains(.shift) { item.keyEquivalent = key.uppercased(); mods.remove(.shift) }
+        else { item.keyEquivalent = key }
+        item.keyEquivalentModifierMask = mods
+    }
 }
 
 let delegate = AppDelegate()
