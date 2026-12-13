@@ -105,11 +105,12 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
 
     /// Runs `bites caption`, which writes bite.html and builds, then reloads the tab at its beat, or replies the error.
     fileprivate func editCaption(_ body: [String: Any], reply: @escaping (Any?, String?) -> Void) {
+        guard let n = body["n"] as? Int, let was = body["was"] as? String, let text = body["text"] as? String else { return reply(nil, "bad caption edit") }
         let run = Process(), input = Pipe(), output = Pipe()
         run.executableURL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/bites")
-        run.arguments = ["caption", fileURL!.path, String(body["n"] as! Int)]
+        run.arguments = ["caption", fileURL!.path, String(n)]
         (run.standardInput, run.standardOutput, run.standardError) = (input, output, output)
-        let edit = try! JSONSerialization.data(withJSONObject: ["was": body["was"]!, "text": body["text"]!])
+        let edit = try! JSONSerialization.data(withJSONObject: ["was": was, "text": text])
         DispatchQueue.global().async { [weak self] in
             let failed: String?
             do {
@@ -162,34 +163,38 @@ private final class Files: NSObject, WKScriptMessageHandlerWithReply {
         if message.name == "keys" { return replyHandler(Keys.handle(body), nil) }
         guard let doc, let folder = doc.fileURL else { return replyHandler(nil, "no bite") }
         if message.name == "caption" { return doc.editCaption(body, reply: replyHandler) }
+        do { replyHandler(try questions(body, folder), nil) } catch { replyHandler(nil, "\(error)") }
+    }
+
+    private func questions(_ body: [String: Any], _ folder: URL) throws -> Any? {
         let draft = Questions.folder(folder, "draft"), sent = Questions.folder(folder, "sent"), fm = FileManager.default
-        let files = { (dir: URL) in ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "json" } }
-        switch body["op"] as! String {
+        let files = { (dir: URL) in try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" } }
+        switch body["op"] as? String {
         case "list":
-            let read = { (dir: URL) in files(dir).compactMap { try? JSONSerialization.jsonObject(with: Data(contentsOf: $0)) } }
-            replyHandler(["draft": read(draft), "sent": read(sent)], nil)
+            let read = { (dir: URL) in try files(dir).map { try JSONSerialization.jsonObject(with: Data(contentsOf: $0)) } }
+            return ["draft": try read(draft), "sent": try read(sent)]
         case "write":
-            let q = body["question"] as! [String: Any]
-            guard let id = Questions.id(q["id"]) else { return replyHandler(nil, "bad question id") }
-            try! JSONSerialization.data(withJSONObject: q, options: [.prettyPrinted, .sortedKeys])
+            guard let q = body["question"] as? [String: Any], let id = Questions.id(q["id"]) else { throw Questions.Refused("bad question") }
+            try JSONSerialization.data(withJSONObject: q, options: [.prettyPrinted, .sortedKeys])
                 .write(to: draft.appendingPathComponent("\(id).json"), options: .atomic)
-            replyHandler(nil, nil)
         case "delete":
-            guard let id = Questions.id(body["id"]) else { return replyHandler(nil, "bad question id") }
-            try? fm.removeItem(at: draft.appendingPathComponent("\(id).json"))
-            replyHandler(nil, nil)
+            guard let id = Questions.id(body["id"]) else { throw Questions.Refused("bad question id") }
+            try fm.removeItem(at: draft.appendingPathComponent("\(id).json"))
         case "send":
             // A rename, so a listener never reads half a file.
-            let moved = files(draft)
-            for f in moved { try! fm.moveItem(at: f, to: sent.appendingPathComponent(f.lastPathComponent)) }
-            replyHandler(moved.count, nil)
+            let moved = try files(draft)
+            for f in moved { try fm.moveItem(at: f, to: sent.appendingPathComponent(f.lastPathComponent)) }
+            return moved.count
         default:
-            replyHandler(nil, "no op \(body["op"] ?? "")")
+            throw Questions.Refused("no op \(body["op"] ?? "")")
         }
+        return nil
     }
 }
 
 enum Questions {
+    struct Refused: Error, CustomStringConvertible { let description: String; init(_ d: String) { description = d } }
+
     static func folder(_ bite: URL, _ state: String) -> URL { bite.appendingPathComponent("questions/\(state)") }
 
     /// An id is also a file name, so it is letters and digits only.

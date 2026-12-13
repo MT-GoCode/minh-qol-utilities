@@ -3,11 +3,13 @@ import io
 import json
 import os
 import plistlib
+import queue
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -349,6 +351,19 @@ def test_a_defect_after_a_multiline_caption_names_its_line(home):
     assert f"bite.html:{line_of(bite, 'oops')}:" in refused(home)
 
 
+def test_a_figcaption_inside_a_script_is_text_and_the_real_caption_is_still_edited(home):
+    bite = write(home, EDITED.replace("</section>", "<script>bite.scene(({ beat, section }) => { section.dataset.note = '<figcaption>x</figcaption>'; beat('A'); beat('B'); });</script></section>"))
+    build(home)
+    code, said = caption(home, 1, "b", "c")
+    assert code == 0, said
+    assert "'<figcaption>x</figcaption>'" in (bite / "bite.html").read_text() and ">c</figcaption>" in (bite / "bite.html").read_text()
+
+
+def test_a_caption_that_needs_an_unreadable_font_in_landscape_fails_the_build(home):
+    write(home, captions(WORDS * 400))
+    assert "Split it into more beats" in refused(home)
+
+
 def test_ls_matches_all_words_and_open_needs_a_built_bite(home):
     example(home, "softmax")
     assert "softmax" in bites(home, "ls", "softmax", "attention").stdout
@@ -644,6 +659,37 @@ def test_a_double_click_in_the_app_edits_the_caption_source_and_esc_puts_it_back
     assert page.evaluate("posted.find(([n]) => n === 'caption')") == ["caption", {"n": 0, "was": "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines.", "text": "Now $x^2$ and <em>more</em>."}]
     assert page.locator("section.on figcaption.on .katex").count() == 1 and page.inner_text("section.on figcaption.on em") == "more"
     assert page.evaluate("location.hash") == "#c/a"
+
+
+def test_copy_of_display_math_gives_double_dollars(home, browse):
+    built_page(home, html("<p>a</p>").replace(">a</figcaption>", ">Before $$x^2 + y^2$$ after.</figcaption>"))
+    plain = browse().evaluate("""() => {
+        const f = document.querySelector('section.on figcaption.on'), k = f.querySelector('.katex-display');
+        const r = document.createRange(); r.setStart(k.querySelector('.katex-html .mord').firstChild, 0); r.setEndAfter(f.lastChild);
+        getSelection().removeAllRanges(); getSelection().addRange(r);
+        const dt = new DataTransfer();
+        k.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
+        return dt.getData('text/plain');
+    }""")
+    assert plain.startswith("$$x^2 + y^2$$") and plain.strip().endswith("after.")
+
+
+def test_the_caption_editor_of_a_long_landscape_caption_stays_in_the_window_and_esc_restores_the_columns(home, browse):
+    built_page(home, captions(WORDS * 40))
+    page = browse(app={})
+    page.mouse.dblclick(*center(page, "section.on figcaption.on"))  # Playwright's own dblclick misses a two-column element
+    bottom, scrolls = page.evaluate("(() => { const t = document.querySelector('.bite-cap-edit'); return [t.getBoundingClientRect().bottom, t.scrollHeight > t.clientHeight]; })()")
+    assert bottom <= 800 - 44 and scrolls
+    page.keyboard.press("Escape")
+    assert caption_box(page)["two"] and caption_box(page)["size"] < 21
+
+
+def test_a_question_pinned_in_portrait_says_portrait(home, browse):
+    example(home, "softmax")
+    page = browse("softmax", size=(450, 800), app={})
+    page.click(".bite-ask")
+    ask_at(page, 225, 200, "here")
+    assert [q["orientation"] for q in stored(page)] == ["portrait"]
 
 
 def test_code_marks_and_lines_are_addressable(softmax_page):
@@ -1045,7 +1091,7 @@ def caption_box(page):
 
 
 def test_landscape_captions_take_one_column_then_two_then_a_smaller_font_and_never_scroll(home, browse):
-    built_page(home, captions(WORDS, WORDS * 12, WORDS * 60))
+    built_page(home, captions(WORDS, WORDS * 12, WORDS * 40))
     page = browse()
     short, mid, huge = [], [], []
     for into in (short, mid, huge):
@@ -1329,30 +1375,43 @@ def test_the_keys_list_shows_every_key_and_changes_them(home, browse):
 
 def sent(bite: Path, **q) -> dict:
     """A question as Bites.app leaves it after send."""
-    q = {"id": "k9", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?", **q}
+    q = {"id": "k9", "beat": "softmax/exponentiate", "orientation": "landscape", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?", **q}
     (bite / "questions/sent").mkdir(parents=True, exist_ok=True)
     (bite / f"questions/sent/{q['id']}.json").write_text(json.dumps(q))
     return q
+
+
+def listener(home, *slugs):
+    """bites listen in the background, and a read of its next line that fails after 20 s instead of hanging."""
+    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    run = subprocess.Popen([CLI, "listen", *slugs], stdout=subprocess.PIPE, text=True, env=env)
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(l) for l in run.stdout], daemon=True).start()
+    run.next = lambda: lines.get(timeout=20)
+    return run
 
 
 def test_listen_prints_every_sent_question_once_and_keeps_listening(home):
     bite = example(home, "softmax")
     example(home, "sigmoid")  # never opened in the app: no questions folder
     sent(bite)
-    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
-    listen = subprocess.Popen([CLI, "listen", "softmax", "sigmoid"], stdout=subprocess.PIPE, text=True, env=env)
-    lines = []
-    read = lambda: lines.append(listen.stdout.readline())
-    for _ in range(3):
-        read()
-    assert 'Question k9 about bite://softmax, at softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down' in lines[0]
-    assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in lines[0] and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
-    assert lines[1].strip() == "Why e?" and lines[2].strip() == "When it is answered: bites resolve softmax k9"
-    sent(bite, id="m2", text="And the sum?")
-    for _ in range(4):
-        read()
-    assert lines[3] == "\n" and "Question m2" in lines[4] and lines[5].strip() == "And the sum?"  # k9 is not printed again
+    listen = listener(home, "softmax", "sigmoid")
+    first, text, resolve, _ = (listen.next() for _ in range(4))
+    assert 'Question k9 about bite://softmax, at softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down the picture above the bar, in landscape' in first
+    assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in first and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
+    assert text.strip() == "Why e?" and resolve.strip() == "When it is answered: bites resolve softmax k9"
+    sent(bite, id="m2", text="And the sum?", orientation="portrait")
+    nxt = listen.next()
+    assert "Question m2" in nxt and str(bite / ".build/shots/light portrait/softmax exponentiate.png") in nxt  # k9 is not printed again
     assert listen.poll() is None
+    listen.kill()
+
+
+def test_listen_with_no_slug_hears_a_bite_made_after_it_started(home):
+    listen = listener(home)
+    time.sleep(1.5)
+    sent(example(home, "softmax"), id="n1")
+    assert "Question n1 about bite://softmax" in listen.next()
     listen.kill()
 
 
@@ -1409,6 +1468,11 @@ def app(tmp_path):
     subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True, capture_output=True)
     home = tmp_path / "home"
     (home / "bites").mkdir(parents=True)
+    # The app runs ~/.local/bin/bites of its home, as setup.sh writes it: here, this checkout's CLI with a bare PATH.
+    wrapper = home / ".local/bin/bites"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text(f'#!/bin/sh\nexport PATH=/usr/bin:/bin HOME="{Path.home()}" BITES_HOME="{home / "bites"}"\nexec "{CLI}" "$@"\n')
+    wrapper.chmod(0o755)
 
     def pid():
         out = subprocess.run(["pgrep", "-f", str(bundle / "Contents/MacOS/Bites")], capture_output=True, text=True).stdout
@@ -1498,6 +1562,25 @@ def test_the_app_keeps_question_files_moves_them_on_send_redraws_on_resolve_and_
     r = bites(home / "bites", "resolve", "files", "q1")
     assert r.returncode == 0, r.stderr
     assert wait_for(questions / "draft/resolved.json")["text"] == "redrawn"
+
+
+def test_the_app_edits_a_caption_through_the_cli_and_reloads_the_tab(app):
+    home, launch, quit_app, send, session = app
+    script = """<script>if (window.biteApp) addEventListener('load', async () => {
+      await new Promise(r => { const t = setInterval(() => { if (bite.ready) { clearInterval(t); r(); } }, 50); });
+      const f = document.querySelector('section.on figcaption.on');
+      const report = text => biteApp.post('questions', { op: 'write', question: { id: 'done', beat: 'c/a', x: 0, y: 0, target: 'svg', text } });
+      if (f.textContent.includes('edited')) return report(f.textContent);  // the tab reloaded with the new build
+      await biteApp.post('caption', { n: Number(f.dataset.src), was: f.dataset.source, text: 'An edited caption with $x^2$.' });
+    });</script>"""
+    write(home / "bites", EDITED.replace("</section>", script + "</section>"), "files")
+    build(home / "bites", "files")
+    launch(home / "bites/files.bite")
+    done, deadline = home / "bites/files.bite/questions/draft/done.json", time.time() + 60
+    while not done.exists() and time.time() < deadline:
+        time.sleep(0.2)
+    assert json.loads(done.read_text())["text"].startswith("An edited caption with")
+    assert ">An edited caption with $x^2$.</figcaption>" in (home / "bites/files.bite/bite.html").read_text()
 
 
 def test_a_link_that_launches_the_app_wins_over_the_restored_session(app):

@@ -61,7 +61,7 @@ def cmd_caption(args) -> None:
         (bite / "bite.html").write_text(src[:m.start(2)] + edit["text"] + src[m.end(2):])
         try:
             build(bite)
-        except BiteError:
+        except BaseException:  # a failed build, a crash or Ctrl-C: the page and its source stay one pair
             (bite / "bite.html").write_text(src)
             raise
     print(f"built bite://{bite.stem}")
@@ -103,14 +103,18 @@ def cmd_listen(args) -> None:
     named = [_bite(s, "bite.html") for s in args.slugs]
     seen: set[Path] = set()
     while True:
-        new = [f for b in named or sorted(HOME.glob("*.bite")) for f in _sent(b) if f not in seen]
-        for f in new:
+        for f in [f for b in named or sorted(HOME.glob("*.bite")) for f in _sent(b) if f not in seen]:
             seen.add(f)
-            q, bite = json.loads(f.read_text()), f.parent.parent.parent
-            shot = bite / ".build/shots/light landscape" / f"{q['beat'].replace('/', ' ')}.png"
+            try:
+                q = json.loads(f.read_text())
+            except FileNotFoundError:  # resolved since the glob
+                continue
+            bite = f.parent.parent.parent
+            shot = bite / f".build/shots/light {q['orientation']}" / f"{q['beat'].replace('/', ' ')}.png"
             print(f"Question {q['id']} about bite://{bite.stem}, at {q['beat']}, on \"{q['target']}\", {q['x']:.0%} across and "
-                  f"{q['y']:.0%} down the picture ({shot}):\n   {q['text']}\n   When it is answered: bites resolve {bite.stem} {q['id']}\n", flush=True)
-        time.sleep(1)
+                  f"{q['y']:.0%} down the picture above the bar, in {q['orientation']} ({shot}):\n   {q['text']}\n"
+                  f"   When it is answered: bites resolve {bite.stem} {q['id']}\n", flush=True)
+        time.sleep(1)  # a sent question reaches the agent within a second, for one glob per bite
 
 
 def cmd_resolve(args) -> None:

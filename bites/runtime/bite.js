@@ -121,7 +121,7 @@
   document.addEventListener('copy', e => {
     const sel = getSelection();
     if (sel.isCollapsed || e.target.closest?.('textarea, input')) return;
-    const range = sel.getRangeAt(0), math = n => (n.nodeType === 1 ? n : n.parentElement).closest('.katex-display, .katex');
+    const range = sel.getRangeAt(0), math = n => { const e = n.nodeType === 1 ? n : n.parentElement; return e.closest('.katex-display') ?? e.closest('.katex'); };
     if (math(range.startContainer)) range.setStartBefore(math(range.startContainer));
     if (math(range.endContainer)) range.setEndAfter(math(range.endContainer));
     const copied = el('div');
@@ -216,8 +216,9 @@
   // A caption takes the room its text needs. In landscape the stage keeps at least half the section, a caption of
   // more than 4 lines (32.55 px each at the base size) flows into two columns, and one that still does not fit gets a
   // smaller font, to a quarter pixel. In portrait the section scrolls instead. Runs once per concept, when it is first
-  // shown, before its scene measures the stage.
-  const LINES = 4;
+  // shown, before its scene measures the stage. The build refuses a caption that needs a font under SMALLEST, macOS's
+  // small system font size (NSFont.smallSystemFontSize), because no one reads it.
+  const LINES = 4, SMALLEST = 11;
   function fitCaptions(c) {
     if (portrait) return;
     const box = c.section.querySelector('.bite-captions'), room = c.section.clientHeight / 2;
@@ -232,6 +233,7 @@
         if (fits(f)) lo = (lo + hi) / 2; else hi = (lo + hi) / 2;
       }
       f.style.fontSize = `${lo}px`;
+      if (checking && lo < SMALLEST) fail(`the caption of "${f.dataset.beat}" needs a ${lo.toFixed(1)}px font to fit a landscape window. Split it into more beats`);
     }
   }
 
@@ -255,7 +257,7 @@
       fitCaptions(c);
       buildTimeline(c);
     }
-    if (cur < 0 || bite.beats[cur].concept !== c || bite.beats[cur] !== b) c.section.scrollTop = 0;
+    if (bite.beats[cur] !== b) c.section.scrollTop = 0;
     if (checking) checkFit(b, c);
     const next = bite.beats[i + 1];
     const start = c.tl.labels[b.name];
@@ -472,7 +474,7 @@
   function pin(section, e) {
     const r = section.getBoundingClientRect(), k = r.width / section.offsetWidth;
     const x = ((e.clientX - r.left) / k + section.scrollLeft) / section.scrollWidth, y = ((e.clientY - r.top) / k + section.scrollTop) / section.scrollHeight;
-    edit({ id: Date.now().toString(36), beat: bite.beats[cur].id, x, y, target: target(e.target), text: '' }, true);
+    edit({ id: Date.now().toString(36), beat: bite.beats[cur].id, orientation: portrait ? 'portrait' : 'landscape', x, y, target: target(e.target), text: '' }, true);
   }
 
   function edit(q, fresh) {
@@ -554,20 +556,28 @@
   // A caption's source, as in bite.html, in a text box. Cmd-Enter shows the new text at once and asks the app to write
   // bite.html and build, which reloads the tab. Esc, or a failed build, puts the caption back.
   function editCaption(f) {
-    const was = f.dataset.source, shown = f.innerHTML, text = el('textarea', 'bite-cap-edit');
+    const was = f.dataset.source, shown = f.innerHTML, look = [f.className, f.getAttribute('style')], text = el('textarea', 'bite-cap-edit');
+    const restore = () => {
+      f.innerHTML = shown;
+      f.className = look[0];
+      if (look[1] === null) f.removeAttribute('style'); else f.setAttribute('style', look[1]);
+    };
     text.value = was;
+    f.classList.remove('two');  // one column and the base size while the source is in the box
+    f.style.fontSize = '';
     f.replaceChildren(text);
-    text.style.height = `${text.scrollHeight + 4}px`;
+    // In landscape the box is at most half the section, and the text box scrolls inside it.
+    text.style.height = `${Math.min(text.scrollHeight + 4, parseFloat(f.parentElement.style.maxHeight) || Infinity)}px`;
     text.focus();
     text.addEventListener('keydown', async e => {
-      if (e.key === 'Escape') f.innerHTML = shown;
+      if (e.key === 'Escape') restore();
       if (e.key !== 'Enter' || !e.metaKey) return;
       try {
         f.innerHTML = text.value;
         renderMathInElement(f, MATH);
         await app.post('caption', { n: Number(f.dataset.src), was, text: text.value });
       } catch (err) {
-        f.innerHTML = shown;
+        restore();
         bite.toast(err.message);
       }
     });
@@ -648,7 +658,7 @@
     }, true);
     document.addEventListener('keydown', onKey);
     if (app) document.addEventListener('dblclick', e => {
-      const f = e.target.closest('figcaption.on');
+      const f = e.target.closest('figcaption.on[data-src]');
       if (!f || f.querySelector('textarea')) return;
       getSelection().removeAllRanges();
       editCaption(f);
