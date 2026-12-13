@@ -55,7 +55,7 @@ def cmd_caption(args) -> None:
     with _locked(bite):
         src = (bite / "bite.html").read_text()
         found = captions(src)
-        if args.n >= len(found) or found[args.n].group(2) != edit["was"]:
+        if not 0 <= args.n < len(found) or found[args.n].group(2) != edit["was"]:
             sys.exit(f"bites: caption {args.n} of {bite.stem} changed since the page was built. Reload and edit again")
         m = found[args.n]
         mine = src[:m.start(2)] + edit["text"] + src[m.end(2):]

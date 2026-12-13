@@ -344,7 +344,8 @@ def test_a_failed_caption_build_keeps_an_edit_made_to_bite_html_meanwhile(home):
         time.sleep(0.05)
     agent = (bite / "bite.html").read_text().replace("spans two lines", "spans two lines, said the agent")
     (bite / "bite.html").write_text(agent)  # an agent's edit during the build, which takes no lock
-    assert run.wait(timeout=120) != 0 and "changed during the build" in run.stderr.read()
+    said = run.stderr.read() if run.wait(timeout=120) else ""
+    assert "changed during the build" in said and "KaTeX" in said
     assert (bite / "bite.html").read_text() == agent
 
 
@@ -678,12 +679,26 @@ def test_a_double_click_in_the_app_edits_the_caption_source_and_esc_puts_it_back
     assert box.input_value() == "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines."
     page.keyboard.press("Escape")
     assert page.locator("figcaption textarea").count() == 0 and "softmax" in page.inner_text("section.on figcaption.on")
+    page.click(".bite-ask")  # a double-click while asking pins a question and edits nothing
+    page.mouse.dblclick(*center(page, "section.on figcaption.on"))
+    assert page.locator("figcaption textarea").count() == 0 and page.locator(".bite-q-edit").count() == 1
+    page.click(".bite-q-no")
+    page.click(".bite-ask")
+    assert page.locator(".bite-q, .bite-q-edit").count() == 0 and not page.evaluate("document.documentElement.classList.contains('asking')")
     page.dblclick("section.on figcaption.on")
     box.fill("Now $x^2$ and <em>more</em>.")
     page.keyboard.press("Meta+Enter")
     assert page.evaluate("posted.find(([n]) => n === 'caption')") == ["caption", {"n": 0, "was": "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines.", "text": "Now $x^2$ and <em>more</em>."}]
     assert page.locator("section.on figcaption.on .katex").count() == 1 and page.inner_text("section.on figcaption.on em") == "more"
     assert page.evaluate("location.hash") == "#c/a"
+    page.evaluate("() => { window.biteApp.post = async () => { throw new Error('the build failed'); }; }")
+    page.dblclick("section.on figcaption.on")
+    page.locator("section.on figcaption.on textarea").fill("A typo $\\frac{1$ to fix")
+    page.keyboard.press("Meta+Enter")
+    assert page.input_value("section.on figcaption.on textarea") == "A typo $\\frac{1$ to fix"  # kept to fix and save again
+    page.click(".bite-next")  # a new beat closes the editor
+    page.click(".bite-prev")
+    assert page.locator("figcaption textarea").count() == 0
 
 
 def test_copy_of_display_math_gives_double_dollars(home, browse):
@@ -700,7 +715,7 @@ def test_copy_of_display_math_gives_double_dollars(home, browse):
 
 
 def test_copy_of_everything_leaves_out_other_concepts_and_hidden_captions(home, browse):
-    built_page(home, '<section data-concept="One"><svg class="stage" viewBox="0 0 640 400"></svg><figcaption data-beat="A">First $x$ beat.</figcaption>'
+    built_page(home, '<section data-concept="One"><div class="stage"><p>Seen stage</p></div><figcaption data-beat="A">First $x$ beat.</figcaption>'
                      '<figcaption data-beat="B">Hidden $y$ beat.</figcaption></section>'
                      '<section data-concept="Two"><svg class="stage" viewBox="0 0 640 400"><text x="20" y="40">STAGELABEL</text></svg>'
                      '<figcaption data-beat="C">Other $z$ concept.</figcaption></section>')
@@ -713,8 +728,8 @@ def test_copy_of_everything_leaves_out_other_concepts_and_hidden_captions(home, 
         document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
         return [dt.getData('text/plain'), dt.getData('text/html')];
     }""")
-    assert "First $x$ beat." in plain and "\n" in plain and "First $x$ beat." in rich
-    for gone in ("Hidden", "Other", "STAGELABEL"):
+    assert re.search(r"Seen stage\n+First \$x\$ beat\.", plain) and "First <span>$x$</span> beat." in rich  # one line per block
+    for gone in ("Hidden", "Other", "STAGELABEL", "Two", "data-source", "1/3"):  # other concepts and beats, the source, the bar
         assert gone not in plain and gone not in rich, gone
 
 

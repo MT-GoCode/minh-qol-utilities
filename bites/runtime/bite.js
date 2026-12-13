@@ -134,8 +134,11 @@
     // innerText needs the copy laid out: it keeps line breaks and leaves out hidden text (other beats' captions).
     copied.style.cssText = 'position: fixed; left: -99999px; top: 0';
     document.body.append(copied);
-    // Out of its place the copy loses the rules that hide other concepts and other beats' captions.
-    copied.querySelectorAll('section:not(.on), figcaption:not(.on)').forEach(n => n.remove());
+    // Only what the reader sees is copied. Laid out off screen, the copy keeps the rules that hide other beats' captions,
+    // the panels and the other mode's figures, but not those on body > section, so other concepts go by their mark.
+    copied.querySelectorAll('section:not(.on), nav.bite-bar, .bite-q').forEach(n => n.remove());
+    [...copied.querySelectorAll('*')].filter(n => !n.checkVisibility({ visibilityProperty: true })).forEach(n => n.remove());
+    copied.querySelectorAll('[data-source]').forEach(n => { n.removeAttribute('data-source'); n.removeAttribute('data-src'); });
     e.clipboardData.setData('text/plain', copied.innerText);
     e.clipboardData.setData('text/html', copied.innerHTML);
     copied.remove();
@@ -220,7 +223,7 @@
     c.tl = tl;
   }
 
-  // A caption takes the room its text needs. In landscape the stage keeps at least half the section, a caption of
+  // A caption takes the room its text needs. In landscape the caption box is at most half the section, a caption of
   // more than 4 lines (32.55 px each at the base size) flows into two columns, and one that still does not fit gets a
   // smaller font, to a quarter pixel. In portrait the section scrolls instead. Runs once per concept, when it is first
   // shown, before its scene measures the stage. The build refuses a caption that needs a font under SMALLEST, macOS's
@@ -568,6 +571,7 @@
   function editCaption(f) {
     const was = f.dataset.source, shown = f.innerHTML, look = [f.className, f.getAttribute('style')], text = el('textarea', 'bite-cap-edit');
     const restore = () => {
+      closeCaption = null;
       f.innerHTML = shown;
       f.className = look[0];
       if (look[1] === null) f.removeAttribute('style'); else f.setAttribute('style', look[1]);
@@ -587,11 +591,14 @@
         renderMathInElement(f, MATH);
         await app.post('caption', { n: Number(f.dataset.src), was, text: text.value });
       } catch (err) {
-        restore();
+        f.replaceChildren(text);  // the typed text stays, to fix and save again
+        text.focus();
         bite.toast(err.message);
       }
     });
+    closeCaption = restore;
   }
+  let closeCaption = null;  // an open caption editor closes when the beat changes
 
   function onKey(e) {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
@@ -670,11 +677,11 @@
     document.addEventListener('keydown', onKey);
     if (app) document.addEventListener('dblclick', e => {
       const f = e.target.closest('figcaption.on[data-src]');
-      if (asking || e.metaKey) return;  // two clicks that ask
-      if (!f || f.querySelector('textarea')) return;
+      if (asking || e.metaKey || !f || f.querySelector('textarea')) return;  // a double-click that asks pins, and edits nothing
       getSelection().removeAllRanges();
       editCaption(f);
     });
+    if (app) onBeat.push(() => closeCaption?.());
     const fromHash = () => {
       const id = decodeURIComponent(location.hash.slice(1)), i = ids.indexOf(id);
       if (id && i < 0) bite.toast(`This bite has no beat "${id}"`);
