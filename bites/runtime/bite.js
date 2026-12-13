@@ -9,18 +9,6 @@
   const bite = window.bite = { ready: false, error: null, beats: [] };
   // Bites.app sets this before the page runs. It keeps files for the page: the reader's questions and keys.
   const app = window.biteApp;
-  // Where questions live, set once at start: the app's files beside the bite. A page opened as a file has none.
-  let asker = null;
-  const appAsker = () => ({
-    load: async () => (await app.post('store', { name: 'questions' })) ?? [],
-    save: list => app.post('store', { name: 'questions', value: list }),
-    // The agent reads ping.json once. These questions join any it has not read yet.
-    send: async list => {
-      const waiting = (await app.post('store', { name: 'ping' }))?.questions ?? [];
-      await app.post('store', { name: 'ping', value: { questions: [...waiting, ...list] } });
-      return list.length;
-    },
-  });
 
   // Day or night where the page was built, unless ?mode= says otherwise.
   const query = new URLSearchParams(location.search), asked = query.get('mode');
@@ -67,6 +55,12 @@
     trust: c => c.command === '\\htmlStyle' || fail(`LaTeX ${c.command} is not allowed`),
     strict: code => (code === 'htmlExtension' ? 'ignore' : 'warn'),
   };
+  const MATH = {
+    delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
+    ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option', 'svg'],
+    ...TEX,
+    errorCallback: (msg, err) => { throw err; },
+  };
   const renderTex = (src, display) => {
     const span = el('span', 'bite-tex');
     katex.render(src, span, { ...TEX, displayMode: display });
@@ -93,7 +87,8 @@
     for (let n = svg; n !== host; n = n.parentElement) opacity *= getComputedStyle(n).opacity;
     Object.assign(layers.get(svg).style, {
       opacity, visibility: getComputedStyle(svg).visibility,
-      transform: `matrix(${[m.a, m.b, m.c, m.d, m.e - h.left, m.f - h.top].map(v => v / k)})`,
+      // The layer scrolls with the section's content, and the svg's screen position already moved by the scroll.
+      transform: `matrix(${[m.a, m.b, m.c, m.d, (m.e - h.left) / k + host.scrollLeft, (m.f - h.top) / k + host.scrollTop].map((v, i) => (i < 4 ? v / k : v))})`,
     });
   }
 
@@ -120,6 +115,26 @@
     if (!found.length || (m && found.length !== (m[2] || m[1]) - m[1] + 1)) fail(`bite.hl found nothing for "${sel}"`);
     return found;
   };
+
+  // Copy gives each formula as its LaTeX source, $...$ or $$...$$, in the text and in the HTML, so an app that pastes
+  // HTML (Notes, Slack, Docs) gets the source too. A selection that starts or ends inside a formula takes all of it.
+  document.addEventListener('copy', e => {
+    const sel = getSelection();
+    if (sel.isCollapsed || e.target.closest?.('textarea, input')) return;
+    const range = sel.getRangeAt(0), math = n => (n.nodeType === 1 ? n : n.parentElement).closest('.katex-display, .katex');
+    if (math(range.startContainer)) range.setStartBefore(math(range.startContainer));
+    if (math(range.endContainer)) range.setEndAfter(math(range.endContainer));
+    const copied = el('div');
+    copied.append(range.cloneContents());
+    if (!copied.querySelector('.katex')) return;
+    copied.querySelectorAll('.katex-display, .katex').forEach(k => {
+      const tex = k.querySelector('annotation').textContent;
+      k.replaceWith(k.classList.contains('katex-display') ? `$$${tex}$$` : `$${tex}$`);
+    });
+    e.clipboardData.setData('text/plain', copied.textContent);
+    e.clipboardData.setData('text/html', copied.innerHTML);
+    e.preventDefault();
+  });
 
   bite.toast = msg => {
     const t = el('div', 'bite-toast', msg);
@@ -198,10 +213,31 @@
     c.tl = tl;
   }
 
-  // The build opens the page at the sizes it vouches for. In any other window what is too big scrolls.
+  // A caption takes the room its text needs. In landscape the stage keeps at least half the section, a caption of
+  // more than 4 lines (32.55 px each at the base size) flows into two columns, and one that still does not fit gets a
+  // smaller font, to a quarter pixel. In portrait the section scrolls instead. Runs once per concept, when it is first
+  // shown, before its scene measures the stage.
+  const LINES = 4;
+  function fitCaptions(c) {
+    if (portrait) return;
+    const box = c.section.querySelector('.bite-captions'), room = c.section.clientHeight / 2;
+    box.style.maxHeight = `${room}px`;
+    const fits = f => f.offsetHeight <= room && f.scrollWidth <= f.clientWidth;
+    for (const f of c.captions) {
+      if (f.offsetHeight > LINES * parseFloat(getComputedStyle(f).lineHeight) + 1) f.classList.add('two');
+      if (fits(f)) continue;
+      let lo = 0, hi = parseFloat(getComputedStyle(f).fontSize);
+      while (hi - lo > 0.25) {
+        f.style.fontSize = `${(lo + hi) / 2}px`;
+        if (fits(f)) lo = (lo + hi) / 2; else hi = (lo + hi) / 2;
+      }
+      f.style.fontSize = `${lo}px`;
+    }
+  }
+
+  // The build opens the page at the sizes it vouches for.
   const checking = query.has('check');
   function checkFit(b, c) {
-    if (b.caption.offsetHeight > b.caption.parentElement.clientHeight || b.caption.scrollWidth > b.caption.clientWidth) fail(`the caption of "${b.name}" is too long for its box`);
     for (const pre of c.section.querySelectorAll('pre.code')) {
       if (pre.scrollHeight > pre.clientHeight || pre.scrollWidth > pre.clientWidth) fail(`a code block in "${c.name}" is too big for the stage`);
     }
@@ -215,7 +251,11 @@
     const b = bite.beats[i], c = b.concept;
     concepts.forEach(x => x.section.classList.toggle('on', x === c));
     c.captions.forEach(x => x.classList.toggle('on', x === b.caption));
-    if (!c.tl) buildTimeline(c);
+    if (!c.tl) {
+      fitCaptions(c);
+      buildTimeline(c);
+    }
+    if (cur < 0 || bite.beats[cur].concept !== c || bite.beats[cur] !== b) c.section.scrollTop = 0;
     if (checking) checkFit(b, c);
     const next = bite.beats[i + 1];
     const start = c.tl.labels[b.name];
@@ -269,9 +309,9 @@
     btn(right, 'bite-keys-open', 'Keys', icon('keys'), () => toggle(keysPanel));
     if (app) btn(right, 'bite-link', 'Copy the link to this beat', icon('link'), () => app.post('copy'));  // a bite:// link
     btn(right, 'bite-moon', 'Day or night', '☾', switchMode);
-    if (asker) {
-      askButton = btn(left, 'bite-ask', 'Ask a question: then click on the picture', '?', () => setAsking(!asking));
-      btn(left, 'bite-ping', 'Send the questions to the agent', icon('send'), () => ping().catch(e => bite.toast(e.message)));
+    if (app) {
+      askButton = btn(left, 'bite-ask', 'Ask a question: then click on the picture (or ⌘-click it)', '?', () => setAsking(!asking));
+      btn(left, 'bite-send', 'Send the questions to the agent', icon('send'), () => send().catch(e => bite.toast(e.message)));
     }
     document.body.append(nav);
     jump = el('div', 'bite-jump bite-panel');
@@ -304,7 +344,6 @@
     { id: 'keys', name: 'This list of keys', keys: ['k'], run: () => toggle(keysPanel) },
     { id: 'mode', name: 'Day or night', keys: ['d'], run: switchMode },
     { id: 'close', name: 'Close a list, stop asking', keys: ['Escape'], run: () => { toggle(jump, false); if (asking) setAsking(false); } },
-    ...(asker ? [{ id: 'ask', name: 'Hold, and click to ask a question', keys: ['q'] }] : []),
   ];
   const keyOf = e => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
   const NAMES = { ' ': 'Space', ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', PageDown: 'PgDn', PageUp: 'PgUp', Escape: 'Esc' };
@@ -373,40 +412,49 @@
     menu = await app.post('keys', { op: 'menu', id: m.id, key, mods: MODS.filter(([, , flag]) => e[flag]).map(([m]) => m) });
   }
 
-  // Questions, in the app only. A reader pins them on the picture of a beat, and ping hands them all to the agent:
-  // they move from questions.json to ping.json and leave the picture, because they are now in the chat.
-  let questions = [], asking = false, held = false, editor = null, askButton;
-  const marks = new Map();  // question id -> its mark
+  // Questions, in the app only. Each is a file beside the bite, and its folder is its state: the reader pins drafts on
+  // the picture of a beat, and send moves them to sent, where the agent's listener reads them. A sent question stays
+  // on the picture, read only, until the agent resolves it and the app calls bite.refreshQuestions.
+  let drafts = [], sent = [], asking = false, editor = null, askButton;
+  const marks = new Map();  // 'draft:<id>' or 'sent:<id>' -> its mark, so a send gives a question its sent mark
+  const ask = (op, body = {}) => app.post('questions', { op, ...body });
   const setAsking = on => {
     asking = on;
     askButton.classList.toggle('on', on);
     root.classList.toggle('asking', on);
   };
-  async function change(next) {
-    questions = next(questions);
-    await asker.save(questions);
+  bite.refreshQuestions = async () => {
+    ({ draft: drafts, sent } = await ask('list'));
     draw();
-  }
+  };
 
-  // The marks follow the list, and the question being written, which is not in it yet.
+  // The marks follow both lists, and the question being written, which is in neither yet. x and y are fractions of
+  // the section's scroll size, so a mark keeps its spot in a section that scrolls.
   function draw() {
-    const shown = [...questions, ...(editor?.fresh ? [editor.q] : [])].filter(q => bite.beats.some(b => b.id === q.beat));
-    marks.forEach((m, id) => { if (!shown.some(q => q.id === id)) { m.remove(); marks.delete(id); } });
-    shown.forEach(q => {
-      if (!marks.has(q.id)) marks.set(q.id, mark(q));
-      marks.get(q.id).classList.toggle('on', q.beat === bite.beats[cur]?.id);
+    const shown = new Map([...drafts, ...(editor?.fresh ? [editor.q] : [])].map(q => [`draft:${q.id}`, q])
+      .concat(sent.map(q => [`sent:${q.id}`, q])).filter(([, q]) => bite.beats.some(b => b.id === q.beat)));
+    marks.forEach((m, key) => { if (!shown.has(key)) { m.remove(); marks.delete(key); } });
+    shown.forEach((q, key) => {
+      if (!marks.has(key)) marks.set(key, mark(q, key.startsWith('sent')));
+      const m = marks.get(key), section = m.parentElement, on = q.beat === bite.beats[cur]?.id;
+      m.classList.toggle('on', on);
+      if (on) Object.assign(m.style, { left: `${q.x * section.scrollWidth}px`, top: `${q.y * section.scrollHeight}px` });
     });
   }
 
-  function mark(q) {
-    const m = el('div', 'bite-q', '?'), x = el('button', 'bite-q-x', '×');
-    x.title = x.ariaLabel = 'Delete';
-    m.append(x);
-    Object.assign(m.style, { left: `${q.x * 100}%`, top: `${q.y * 100}%` });
+  function mark(q, waiting) {
+    const m = el('div', `bite-q${waiting ? ' sent' : ''}`, '?');
+    if (waiting) m.title = `Sent: ${q.text}`;
+    else {
+      const x = el('button', 'bite-q-x', '×');
+      x.title = x.ariaLabel = 'Delete';
+      m.append(x);
+    }
     m.addEventListener('click', e => {
       e.stopPropagation();
-      if (e.target === x) drop(q.id);
-      else if (editor?.q.id !== q.id) edit(questions.find(o => o.id === q.id), false);
+      if (waiting) return;
+      if (e.target.classList.contains('bite-q-x')) drop(q.id);
+      else if (editor?.q.id !== q.id) edit(drafts.find(o => o.id === q.id), false);
     });
     bite.beats.find(b => b.id === q.beat).concept.section.append(m);
     return m;
@@ -422,9 +470,9 @@
   }
 
   function pin(section, e) {
-    const r = section.getBoundingClientRect();
-    edit({ id: Date.now().toString(36), beat: bite.beats[cur].id, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height,
-      target: target(e.target), text: '' }, true);
+    const r = section.getBoundingClientRect(), k = r.width / section.offsetWidth;
+    const x = ((e.clientX - r.left) / k + section.scrollLeft) / section.scrollWidth, y = ((e.clientY - r.top) / k + section.scrollTop) / section.scrollHeight;
+    edit({ id: Date.now().toString(36), beat: bite.beats[cur].id, x, y, target: target(e.target), text: '' }, true);
   }
 
   function edit(q, fresh) {
@@ -436,7 +484,8 @@
     const submit = async () => {
       if (!text.value.trim()) return;
       const next = { ...q, text: text.value.trim() };
-      await change(list => (list.some(o => o.id === q.id) ? list.map(o => (o.id === q.id ? next : o)) : [...list, next]));
+      await ask('write', { question: next });
+      drafts = drafts.some(o => o.id === q.id) ? drafts.map(o => (o.id === q.id ? next : o)) : [...drafts, next];
       closeEditor();
     };
     ok.addEventListener('click', submit);
@@ -455,7 +504,7 @@
       box.classList.add('modal');
       document.body.append(back, box);
     } else {
-      const section = marks.get(q.id).parentElement, W = section.offsetWidth, H = section.offsetHeight;
+      const section = marks.get(`draft:${q.id}`).parentElement, W = section.scrollWidth, H = section.scrollHeight;
       section.append(box);
       const x = q.x * W, y = q.y * H, w = box.offsetWidth, h = box.offsetHeight;
       // Under the mark, or over it when the section ends first, and never past either side.
@@ -473,41 +522,60 @@
     draw();
   }
 
-  function drop(id) {
+  async function drop(id) {
     if (editor?.q.id === id) closeEditor();
-    if (questions.some(q => q.id === id)) change(list => list.filter(q => q.id !== id));
+    if (!drafts.some(q => q.id === id)) return;
+    await ask('delete', { id });
+    drafts = drafts.filter(q => q.id !== id);
+    draw();
   }
 
-  async function ping() {
+  async function send() {
     closeEditor();
-    const sent = await asker.send(questions);
-    if (!sent) return bite.toast('No questions to send');
-    await change(() => []);
-    bite.toast(`Sent ${sent} question${sent > 1 ? 's' : ''} to the agent`);
+    const n = await ask('send');
+    if (!n) return bite.toast('No questions to send');
+    await bite.refreshQuestions();
+    bite.toast(`Sent ${n} question${n > 1 ? 's' : ''} to the agent`);
   }
 
   async function startQuestions() {
-    questions = await asker.load();
-    draw();
+    await bite.refreshQuestions();
     onBeat.push(() => { closeEditor(); draw(); });
-    const askKey = e => keysOf(COMMANDS.find(c => c.id === 'ask')).includes(keyOf(e));
-    // Typing the key in a text field does not ask. Letting it go ends asking wherever the focus went.
-    document.addEventListener('keydown', e => { if (askKey(e) && !e.target.closest('input, textarea, select')) held = true; });
-    document.addEventListener('keyup', e => { if (askKey(e)) held = false; });
-    window.addEventListener('blur', () => { held = false; });
     // Capture: a click that asks is not also a click on the bite.
     document.addEventListener('click', e => {
       const section = e.target.closest('body > section.on');
-      if (!(asking || held) || !section || e.target.closest('.bite-q, .bite-q-edit')) return;
+      if (!(asking || e.metaKey) || !section || e.target.closest('.bite-q, .bite-q-edit')) return;
       e.preventDefault();
       e.stopPropagation();
       pin(section, e);
     }, true);
   }
 
+  // A caption's source, as in bite.html, in a text box. Cmd-Enter shows the new text at once and asks the app to write
+  // bite.html and build, which reloads the tab. Esc, or a failed build, puts the caption back.
+  function editCaption(f) {
+    const was = f.dataset.source, shown = f.innerHTML, text = el('textarea', 'bite-cap-edit');
+    text.value = was;
+    f.replaceChildren(text);
+    text.style.height = `${text.scrollHeight + 4}px`;
+    text.focus();
+    text.addEventListener('keydown', async e => {
+      if (e.key === 'Escape') f.innerHTML = shown;
+      if (e.key !== 'Enter' || !e.metaKey) return;
+      try {
+        f.innerHTML = text.value;
+        renderMathInElement(f, MATH);
+        await app.post('caption', { n: Number(f.dataset.src), was, text: text.value });
+      } catch (err) {
+        f.innerHTML = shown;
+        bite.toast(err.message);
+      }
+    });
+  }
+
   function onKey(e) {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
-    const c = COMMANDS.find(o => o.run && keysOf(o).includes(keyOf(e)));
+    const c = COMMANDS.find(o => keysOf(o).includes(keyOf(e)));
     if (c) { e.preventDefault(); c.run(); }
   }
 
@@ -548,12 +616,7 @@
     });
     const raw = document.querySelector('script[type^="text/"]:not([type="text/javascript"]), pre[data-lang]:not(.code)');
     if (raw) fail(`the build did not recognize this block: ${raw.outerHTML.slice(0, 80)}`);
-    renderMathInElement(document.body, {
-      delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
-      ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option', 'svg'],
-      ...TEX,
-      errorCallback: (msg, err) => { throw err; },
-    });
+    renderMathInElement(document.body, MATH);
     checkMath(document.body);
     checkColors(document.body);
     // A mark named like a color takes that color. A hex with alpha, because GSAP cannot tween color-mix().
@@ -571,12 +634,11 @@
     const ids = bite.beats.map(b => b.id);
     const dup = ids.find((id, k) => ids.indexOf(id) !== k);
     if (dup) fail(`two beats share the link name "${dup}"`);
-    asker = app ? appAsker() : null;
     COMMANDS = commands();
     if (app) ({ page: custom, menu } = await app.post('keys', { op: 'get' }));
     else custom = JSON.parse(localStorage.getItem('bites-keys') ?? '{}');
     makeBar();
-    if (asker) await startQuestions();
+    if (app) await startQuestions();
     // A key that the keys list waits for goes to it alone.
     window.addEventListener('keydown', e => {
       if (!capture || ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;  // a modifier waits for its key
@@ -585,9 +647,12 @@
       capture(e);
     }, true);
     document.addEventListener('keydown', onKey);
-    document.querySelectorAll('.bite-captions').forEach(box => box.addEventListener('click', () => {
-      if (getSelection().isCollapsed) go(cur + 1);
-    }));
+    if (app) document.addEventListener('dblclick', e => {
+      const f = e.target.closest('figcaption.on');
+      if (!f || f.querySelector('textarea')) return;
+      getSelection().removeAllRanges();
+      editCaption(f);
+    });
     const fromHash = () => {
       const id = decodeURIComponent(location.hash.slice(1)), i = ids.indexOf(id);
       if (id && i < 0) bite.toast(`This bite has no beat "${id}"`);

@@ -21,6 +21,7 @@ TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 META = re.compile(r"""<meta\b[^>]*\bname=["']?tags\b[^>]*>""")
 FOR = re.compile(r"""\bdata-for=["']?(\w*)["']?""")
 CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
+CAPTION = re.compile(r"(<figcaption\b[^>]*)>(.*?)</figcaption>", re.S)
 # A compiled block is good until its text, the colors, this package or a locked dependency changes.
 SALT = b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py"))) + (RUNTIME.parent / "uv.lock").read_bytes()
 
@@ -67,6 +68,24 @@ def _pre(tag: str, lang: str, raw: str, first_line: int) -> str:
     return f"{tag.replace(chr(10), ' ')}{code.highlight(lang, raw, first_line)}</pre>"
 
 
+def captions(src: str) -> list[re.Match]:
+    """The figcaptions of a bite source in order, outside code and compiled blocks. Group 2 is the inner HTML. The page
+    and `bites caption` both number captions this way."""
+    spans = [m.span() for m in BLOCK.finditer(src)]
+    return [m for m in CAPTION.finditer(src) if not any(a <= m.start() < b for a, b in spans)]
+
+
+def _stamp(src: str) -> str:
+    """Each caption carries its number and its source, so Bites.app can edit it. A newline in the source is written as
+    &#10;, so every later line keeps its bite.html line."""
+    parts, at = [], 0
+    for n, m in enumerate(captions(src)):
+        source = html.escape(m.group(2)).replace("\n", "&#10;")
+        parts += [src[at:m.start()], f'{m.group(1)} data-src="{n}" data-source="{source}">{m.group(2)}</figcaption>']
+        at = m.end()
+    return "".join(parts) + src[at:]
+
+
 def _replace(path: Path, text: str) -> None:
     part = path.with_suffix(".part")
     part.write_text(text)
@@ -92,6 +111,7 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
     if not re.fullmatch(r"[a-z0-9-]+", bite.stem):
         raise BiteError(f"'{bite.stem}' cannot be a bite:// link. A slug is lowercase letters, digits and dashes")
     palette, src = colors.parse((bite / "bite.html").read_text())
+    src = _stamp(src)
     title = TITLE.search(src)
     if not title:
         raise BiteError("bite.html: needs a <title>")

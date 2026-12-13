@@ -11,6 +11,8 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
     private var webView: WKWebView!
     private var beatAfterReload: String?
     private var titleObservation: NSKeyValueObservation?
+    /// Fires when a file leaves questions/sent (bites resolve), so the page takes its mark away.
+    private var sentWatch: DispatchSourceFileSystemObject?
 
     override class var autosavesInPlace: Bool { false }
     override func read(from url: URL, ofType typeName: String) throws {}
@@ -42,6 +44,19 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
             self?.windowControllers.forEach { $0.synchronizeWindowTitleWithDocumentName() }
         }
         load(beat: Self.pendingBeat.removeValue(forKey: fileURL!.path))
+        watchSent()
+    }
+
+    private func watchSent() {
+        let sent = Questions.folder(fileURL!, "sent")
+        for state in ["draft", "sent"] { try! FileManager.default.createDirectory(at: Questions.folder(fileURL!, state), withIntermediateDirectories: true) }
+        let fd = open(sent.path, O_EVTONLY)
+        precondition(fd >= 0, "cannot watch \(sent.path)")
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in self?.webView.evaluateJavaScript("bite.refreshQuestions?.()") }
+        source.setCancelHandler { Darwin.close(fd) }
+        source.resume()
+        sentWatch = source
     }
 
     private func load(beat: String?) {
@@ -80,12 +95,40 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
     }
 
     override func close() {
+        sentWatch?.cancel()
         for name in BeatListener.names + Files.names { webView?.configuration.userContentController.removeScriptMessageHandler(forName: name) }
         super.close()
         Session.save()
     }
 
     @objc func reloadBite(_ sender: Any?) { reveal(beat: nil) }
+
+    /// Runs `bites caption`, which writes bite.html and builds, then reloads the tab at its beat, or replies the error.
+    fileprivate func editCaption(_ body: [String: Any], reply: @escaping (Any?, String?) -> Void) {
+        let run = Process(), input = Pipe(), output = Pipe()
+        run.executableURL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin/bites")
+        run.arguments = ["caption", fileURL!.path, String(body["n"] as! Int)]
+        (run.standardInput, run.standardOutput, run.standardError) = (input, output, output)
+        let edit = try! JSONSerialization.data(withJSONObject: ["was": body["was"]!, "text": body["text"]!])
+        DispatchQueue.global().async { [weak self] in
+            let failed: String?
+            do {
+                try run.run()
+                input.fileHandleForWriting.write(edit)
+                try input.fileHandleForWriting.close()
+                let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                run.waitUntilExit()
+                failed = run.terminationStatus == 0 ? nil : said.trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch {
+                failed = "\(run.executableURL!.path): \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async {
+                if let failed { return reply(nil, failed) }
+                reply(nil, nil)
+                self?.reveal(beat: nil)
+            }
+        }
+    }
 
     @objc func copyBiteLink(_ sender: Any?) {
         NSPasteboard.general.clearContents()
@@ -105,11 +148,11 @@ private final class BeatListener: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// The page's files. "store" reads or writes questions.json and ping.json beside the bite. "keys" reads and
-/// changes the reader's keys: the page's own, and the app's menu keys.
+/// The page's files. "questions" keeps the questions beside the bite, one file each, in questions/draft (the page's)
+/// and questions/sent (the agent's, which bites resolve deletes). "keys" reads and changes the reader's keys: the
+/// page's own, and the app's menu keys.
 private final class Files: NSObject, WKScriptMessageHandlerWithReply {
-    static let names = ["store", "keys"]
-    static let stored: Set<String> = ["questions", "ping"]
+    static let names = ["questions", "keys", "caption"]
     weak var doc: BiteDocument?
     init(_ doc: BiteDocument) { self.doc = doc }
 
@@ -117,14 +160,41 @@ private final class Files: NSObject, WKScriptMessageHandlerWithReply {
                                replyHandler: @escaping (Any?, String?) -> Void) {
         let body = message.body as! [String: Any]
         if message.name == "keys" { return replyHandler(Keys.handle(body), nil) }
-        let name = body["name"] as! String
-        guard Self.stored.contains(name), let folder = doc?.fileURL else { return replyHandler(nil, "no file \(name)") }
-        let file = folder.appendingPathComponent("\(name).json")
-        if let value = body["value"] {
-            try! JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]).write(to: file, options: .atomic)
+        guard let doc, let folder = doc.fileURL else { return replyHandler(nil, "no bite") }
+        if message.name == "caption" { return doc.editCaption(body, reply: replyHandler) }
+        let draft = Questions.folder(folder, "draft"), sent = Questions.folder(folder, "sent"), fm = FileManager.default
+        let files = { (dir: URL) in ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "json" } }
+        switch body["op"] as! String {
+        case "list":
+            let read = { (dir: URL) in files(dir).compactMap { try? JSONSerialization.jsonObject(with: Data(contentsOf: $0)) } }
+            replyHandler(["draft": read(draft), "sent": read(sent)], nil)
+        case "write":
+            let q = body["question"] as! [String: Any]
+            guard let id = Questions.id(q["id"]) else { return replyHandler(nil, "bad question id") }
+            try! JSONSerialization.data(withJSONObject: q, options: [.prettyPrinted, .sortedKeys])
+                .write(to: draft.appendingPathComponent("\(id).json"), options: .atomic)
             replyHandler(nil, nil)
-        } else {
-            replyHandler((try? Data(contentsOf: file)).map { try! JSONSerialization.jsonObject(with: $0) }, nil)
+        case "delete":
+            guard let id = Questions.id(body["id"]) else { return replyHandler(nil, "bad question id") }
+            try? fm.removeItem(at: draft.appendingPathComponent("\(id).json"))
+            replyHandler(nil, nil)
+        case "send":
+            // A rename, so a listener never reads half a file.
+            let moved = files(draft)
+            for f in moved { try! fm.moveItem(at: f, to: sent.appendingPathComponent(f.lastPathComponent)) }
+            replyHandler(moved.count, nil)
+        default:
+            replyHandler(nil, "no op \(body["op"] ?? "")")
         }
+    }
+}
+
+enum Questions {
+    static func folder(_ bite: URL, _ state: String) -> URL { bite.appendingPathComponent("questions/\(state)") }
+
+    /// An id is also a file name, so it is letters and digits only.
+    static func id(_ value: Any?) -> String? {
+        guard let id = value as? String, !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber) }) else { return nil }
+        return id
     }
 }

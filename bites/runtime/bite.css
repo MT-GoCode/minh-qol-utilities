@@ -31,11 +31,21 @@ svg.stage, .stage > svg, .bite-frames svg, .bite-figure svg { width: 100%; heigh
 :root:not(.dark) .view.light, :root.dark .view.dark { display: block; }
 
 /* The captions of a concept lie on each other, so its stage has one size on every beat: what its longest caption
-   leaves. Four lines of 32.55 px fit, and ten in portrait, where the stage stays about as high as it is wide. */
-.bite-captions { flex: none; display: grid; max-height: 132px; margin: 20px 0 12px; overflow: auto; cursor: default; }
-:root.portrait .bite-captions { max-height: 326px; margin: 16px 0 12px; }
+   leaves. The runtime fits them (fitCaptions). */
+.bite-captions { flex: none; display: grid; margin: 20px 0 12px; overflow: hidden; cursor: default; }
 figcaption { grid-area: 1 / 1; justify-self: center; align-self: start; visibility: hidden; max-width: min(34em, 100%); }
 figcaption.on { visibility: visible; }
+figcaption.two { max-width: none; column-count: 2; column-gap: 2em; }
+figcaption .katex-display { break-inside: avoid; }
+.bite-cap-edit {
+  display: block; width: 34em; max-width: 100%; box-sizing: border-box; padding: 6px 8px; resize: vertical;
+  font: 15px/1.5 'JetBrains Mono', ui-monospace, monospace; color: inherit; background: none; border: 1px solid var(--grid); border-radius: 6px;
+}
+/* Portrait scrolls: the stage keeps the height it has beside a 4-line caption (132 px and its 28 px of margins), and
+   the caption runs on under it. */
+:root.portrait body > section { overflow-y: auto; }
+:root.portrait .bite-stage-area { flex: none; height: calc(100% - 160px); }
+:root.portrait .bite-captions { overflow: visible; margin: 16px 0 12px; }
 
 pre.code {
   flex: 0 1 auto; overflow: auto; margin: 0;
@@ -115,6 +125,8 @@ pre.code span { font-weight: inherit !important; font-style: inherit !important;
   background: var(--ink); color: var(--bg); font: 700 16px 'Inter', system-ui, sans-serif;
 }
 .bite-q.on { display: flex; }
+/* Sent: the agent has it, and it waits for an answer. */
+.bite-q.sent { background: none; color: var(--ink); outline: 2px dashed var(--ink); cursor: default; }
 .bite-q-x {
   position: absolute; top: -8px; right: -8px; width: 16px; height: 16px; padding: 0; border-radius: 50%;
   border: 1px solid var(--bg); background: var(--ink); color: var(--bg); font: 11px/1 'Inter', system-ui, sans-serif; cursor: pointer;

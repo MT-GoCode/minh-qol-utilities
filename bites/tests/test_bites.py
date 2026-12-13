@@ -117,18 +117,27 @@ def browse(home):
         browser.close()
 
 
-# What Bites.app gives a page, as its Swift handlers do it: files beside the bite, and the keys.
+# What Bites.app gives a page, as its Swift handlers do it: question files beside the bite by state, and the keys.
 FAKE_APP = """(() => {
-  const files = %s, keys = { page: {}, menu: [{ id: 'File/Reopen Closed Tab/0', title: 'Reopen Closed Tab', key: 't', mods: ['shift', 'command'] }] };
+  const files = { draft: {}, sent: {}, ...%s }, keys = { page: {}, menu: [{ id: 'File/Reopen Closed Tab/0', title: 'Reopen Closed Tab', key: 't', mods: ['shift', 'command'] }] };
   window.posted = [];
   window.files = files;
   window.biteApp = { post: async (name, body = {}) => {
     window.posted.push([name, JSON.parse(JSON.stringify(body))]);
-    if (name === 'store') {
-      if (!('value' in body)) return files[body.name] ?? null;
-      files[body.name] = JSON.parse(JSON.stringify(body.value));
+    if (name === 'questions') {
+      const copy = o => JSON.parse(JSON.stringify(o));
+      if (body.op === 'list') return { draft: Object.values(copy(files.draft)), sent: Object.values(copy(files.sent)) };
+      if (body.op === 'write') files.draft[body.question.id] = copy(body.question);
+      if (body.op === 'delete') delete files.draft[body.id];
+      if (body.op === 'send') {
+        const n = Object.keys(files.draft).length;
+        Object.assign(files.sent, files.draft);
+        files.draft = {};
+        return n;
+      }
       return null;
     }
+    if (name === 'caption') return null;
     if (name === 'keys') {
       if (body.op === 'page') keys.page = body.value;
       if (body.op === 'menu') Object.assign(keys.menu.find(m => m.id === body.id), { key: body.key, mods: body.mods });
@@ -283,6 +292,63 @@ def test_a_failed_build_keeps_the_last_good_page(home):
     assert not (bite / ".index.html").exists()
 
 
+EDITED = LIST + """<section data-concept="C"><svg class="stage" viewBox="0 0 640 400"></svg>
+<figcaption data-beat="A">The <em>softmax</em> of $\\textcolor{score}{s}$
+spans two lines.</figcaption>
+<figcaption data-beat="B">b</figcaption></section>"""
+
+
+def edit_caption(home, n, was, text, name="t"):
+    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    return subprocess.Popen([CLI, "caption", name, str(n)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env), json.dumps({"was": was, "text": text})
+
+
+def caption(home, n, was, text, name="t"):
+    run, edit = edit_caption(home, n, was, text, name)
+    out, err = run.communicate(edit, timeout=120)
+    return run.returncode, out + err
+
+
+def test_a_caption_edit_replaces_exactly_its_source_and_builds(home):
+    bite = write(home, EDITED)
+    build(home)
+    page = (bite / "index.html").read_text()
+    was = "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines."
+    assert 'data-src="0" data-source="The &lt;em&gt;softmax&lt;/em&gt; of $\\textcolor{score}{s}$&#10;spans two lines."' in page
+    code, said = caption(home, 0, was, was.replace("softmax", "argmax"))
+    assert code == 0, said
+    assert (bite / "bite.html").read_text() == "<title>t</title>" + EDITED.replace("softmax", "argmax")
+    assert "argmax" in (bite / "index.html").read_text()
+
+
+def test_a_stale_caption_edit_is_refused_and_a_failed_build_puts_the_source_back(home):
+    bite = write(home, EDITED)
+    build(home)
+    source = (bite / "bite.html").read_text()
+    code, said = caption(home, 1, "not b", "c")
+    assert code != 0 and "changed since" in said and (bite / "bite.html").read_text() == source
+    code, said = caption(home, 1, "b", "$\\frac{1}$")
+    assert code != 0 and "KaTeX" in said and (bite / "bite.html").read_text() == source
+
+
+def test_two_caption_edits_at_once_both_survive(home):
+    bite = write(home, EDITED)
+    build(home)
+    first = edit_caption(home, 1, "b", "second beat")
+    second = edit_caption(home, 0, "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines.", "first beat")
+    for run, edit in (first, second):
+        run.stdin.write(edit)
+        run.stdin.close()
+    assert [run.wait(timeout=120) for run, _ in (first, second)] == [0, 0]
+    src = (bite / "bite.html").read_text()
+    assert ">first beat</figcaption>" in src and ">second beat</figcaption>" in src
+
+
+def test_a_defect_after_a_multiline_caption_names_its_line(home):
+    bite = write(home, EDITED.replace("</section>", "<script>bite.scene(({ beat }) => { beat('A'); oops(); beat('B'); });</script></section>"))
+    assert f"bite.html:{line_of(bite, 'oops')}:" in refused(home)
+
+
 def test_ls_matches_all_words_and_open_needs_a_built_bite(home):
     example(home, "softmax")
     assert "softmax" in bites(home, "ls", "softmax", "attention").stdout
@@ -387,7 +453,6 @@ def test_code_block_keeps_its_attributes(home):
     ("softmax", "⟦power:np.exp(s)⟧", "⟦power:np.exp(s)", "bite.html:LINE: an unclosed or nested"),
     ("softmax", "bite.hl(code, 'total')", "bite.hl(code, 'nope')", "bite.hl found nothing"),
     ("softmax", "const yp =", "svg.append('text').text('$x^2$'); const yp =", "unrendered math"),
-    ("softmax", "Softmax divides each bar", "Softmax divides each bar " * 12 + "each bar", "too long for its box"),
     ("softmax", "<pre data-lang=", "<img src='https://example.com/a.png'><pre data-lang=", "must be standalone"),
     ("softmax", '<pre data-lang="python">', '<pre data-lang = "python">', "did not recognize this block"),
     ("sigmoid", "s = 1 / (1 + np.exp(-x))", "s = 1 / (1 + np.exp(-x)", "bite.html:LINE: mpl: SyntaxError"),
@@ -419,7 +484,6 @@ def test_defect_fails_build(home, name, find, replace, expect):
     (LIST.replace("--score", "--grid") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
     (LIST.replace("#3f5f9e", "blue") + "<section data-concept='A'>" + CAP + "</section>", "a color is `--name"),
     ("<section data-concept='A'><figcaption data-beat='x'>$\\textcolor{nope}{x}$</figcaption></section>", "no color named"),
-    ("<section data-concept='A'><figcaption data-beat='x'>$$" + "a + " * 80 + "b$$</figcaption></section>", "too long for its box"),
     ("<section data-concept='A'><pre data-lang='python'>\n" + "x = 1\n" * 60 + "</pre>" + CAP + "</section>", "too big for the stage"),
     ("<section data-concept='A'><figcaption data-beat='x'>\\(x^2\\)</figcaption></section>", "unrendered math"),
     ("<section data-concept='A'><figcaption data-beat='Step $k$'>a</figcaption></section>", "names are plain text"),
@@ -520,11 +584,11 @@ def test_hash_names_the_beat_and_opens_it(softmax_page):
     page.wait_for_function("document.querySelector('.bite-title').textContent.includes('Exponentiate')")
 
 
-def test_clicks_and_jump_list_reach_the_right_beat(softmax_page):
+def test_the_jump_list_reaches_the_right_beat_and_a_caption_click_turns_no_page(softmax_page):
     page = softmax_page
     page.evaluate("bite.go(0)")
     page.click("figcaption.on", position={"x": 5, "y": 5})
-    assert page.evaluate("location.hash") == "#softmax/exponentiate"
+    assert page.evaluate("location.hash") == "#softmax/scores"
     page.click(".bite-title")
     page.click(".bite-jump-beat >> nth=2")
     assert page.evaluate("location.hash") == "#softmax/normalize"
@@ -548,16 +612,38 @@ def test_page_scales_as_a_whole(softmax_page):
     assert box == [0, 0, 640, 400]
 
 
-def test_copy_gives_latex_source(softmax_page):
-    copied = softmax_page.evaluate("""() => {
-        const k = document.querySelector('figcaption.on .katex');
-        const r = document.createRange(); r.selectNode(k);
+def test_copy_gives_latex_source_as_text_and_as_html(softmax_page):
+    # The selection starts inside the formula's rendered glyphs and ends after it, in the caption's text.
+    plain, rich = softmax_page.evaluate("""() => {
+        const f = document.querySelector('section.on figcaption.on'), k = f.querySelector('.katex');
+        const r = document.createRange(); r.setStart(k.querySelector('.katex-html .mord').firstChild, 0); r.setEndAfter(f.lastChild);
         getSelection().removeAllRanges(); getSelection().addRange(r);
         const dt = new DataTransfer();
         k.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
-        return dt.getData('text/plain');
+        return [dt.getData('text/plain'), dt.getData('text/html')];
     }""")
-    assert copied == r"$\textcolor{score}{s} = (2.0,\ 1.0,\ 0.1,\ -1.0)$"
+    tex = r"$\textcolor{score}{s} = (2.0,\ 1.0,\ 0.1,\ -1.0)$"
+    assert plain == tex + ". A score can be negative." and tex in rich and "katex" not in rich and "<math" not in rich
+
+
+def test_a_double_click_in_the_app_edits_the_caption_source_and_esc_puts_it_back(home, browse):
+    write(home, EDITED)
+    build(home)
+    web = browse()
+    web.dblclick("section.on figcaption.on")
+    assert web.locator("figcaption textarea").count() == 0  # a page outside the app has no editor
+    page = browse(app={})
+    page.dblclick("section.on figcaption.on")
+    box = page.locator("section.on figcaption.on textarea")
+    assert box.input_value() == "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines."
+    page.keyboard.press("Escape")
+    assert page.locator("figcaption textarea").count() == 0 and "softmax" in page.inner_text("section.on figcaption.on")
+    page.dblclick("section.on figcaption.on")
+    box.fill("Now $x^2$ and <em>more</em>.")
+    page.keyboard.press("Meta+Enter")
+    assert page.evaluate("posted.find(([n]) => n === 'caption')") == ["caption", {"n": 0, "was": "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines.", "text": "Now $x^2$ and <em>more</em>."}]
+    assert page.locator("section.on figcaption.on .katex").count() == 1 and page.inner_text("section.on figcaption.on em") == "more"
+    assert page.evaluate("location.hash") == "#c/a"
 
 
 def test_code_marks_and_lines_are_addressable(softmax_page):
@@ -940,11 +1026,64 @@ def test_in_portrait_the_caption_is_under_the_stage_and_nothing_leaves_the_windo
     assert all(l >= 0 and r <= 450 and b <= 800.5 for l, t, r, b in boxes)
 
 
-def test_a_portrait_caption_holds_ten_lines_and_not_eleven(home):
-    lines = lambda n: html("<p>a</p>").replace("<figcaption", '<figcaption data-beat="A" data-for="landscape">a</figcaption><figcaption data-for="portrait"').replace(">a</figcaption></section>", ">" + "<br>".join("a" * n) + "</figcaption></section>")
-    built_page(home, lines(10))
-    write(home, lines(11))
-    assert "portrait: bite: the caption of \"A\" is too long" in refused(home)
+def captions(*texts, beats=None):
+    """One concept per text, each with an svg stage and one caption, or one concept whose beats have these captions."""
+    stage = '<svg class="stage" viewBox="0 0 640 400"><circle cx="320" cy="200" r="150"/></svg>'
+    if beats:
+        return f'<section data-concept="C">{stage}' + "".join(f'<figcaption data-beat="{b}">{x}</figcaption>' for b, x in zip(beats, texts)) + "</section>"
+    return "".join(f'<section data-concept="C{k}">{stage}<figcaption data-beat="A">{x}</figcaption></section>' for k, x in enumerate(texts))
+
+
+WORDS = "The model reads every token of the window and weighs it against the others. "  # 78 characters, about a sixth of a line
+
+
+def caption_box(page):
+    return page.evaluate("""(() => { const s = document.querySelector('section.on'), f = s.querySelector('figcaption.on'), box = f.parentElement;
+      const r = n => n.getBoundingClientRect(); return { two: f.classList.contains('two'), size: parseFloat(getComputedStyle(f).fontSize),
+      caption: [r(f).top, r(f).bottom, f.scrollWidth - f.clientWidth], box: [r(box).top, r(box).bottom], stage: r(s.querySelector('.stage')).height,
+      section: s.clientHeight, bar: r(document.querySelector('.bite-bar')).top, scrolls: s.scrollHeight > s.clientHeight }; })()""")
+
+
+def test_landscape_captions_take_one_column_then_two_then_a_smaller_font_and_never_scroll(home, browse):
+    built_page(home, captions(WORDS, WORDS * 12, WORDS * 60))
+    page = browse()
+    short, mid, huge = [], [], []
+    for into in (short, mid, huge):
+        into.append(caption_box(page))
+        page.keyboard.press("ArrowRight")
+    (short,), (mid,), (huge,) = short, mid, huge
+    assert not short["two"] and short["size"] == 21
+    assert mid["two"] and mid["size"] == 21
+    assert huge["two"] and huge["size"] < 21
+    for c in (short, mid, huge):
+        assert not c["scrolls"] and c["caption"][2] <= 0
+        assert c["box"][1] <= c["bar"] + 0.5 and c["caption"][1] <= c["box"][1] + 0.5  # the whole caption shows
+        assert c["stage"] >= c["section"] / 2 - 60  # the stage keeps half the section, less the caption margins
+    assert huge["caption"][1] - huge["caption"][0] == pytest.approx(huge["box"][1] - huge["box"][0], abs=24)  # it fills its box
+
+
+def test_a_concept_keeps_one_stage_size_whatever_its_caption(home, browse):
+    built_page(home, captions(WORDS, WORDS * 40, beats="AB"))
+    page = browse()
+    a = caption_box(page)
+    page.keyboard.press("ArrowRight")
+    b = caption_box(page)
+    assert a["stage"] == b["stage"] and a["size"] == 21 and b["size"] < 21
+
+
+def test_portrait_scrolls_a_long_caption_keeps_labels_on_their_points_and_a_new_beat_starts_at_the_top(home, browse):
+    scene = OFF + "const c = d3.select(stage).append('circle').attr('cx', 320).attr('cy', 200).attr('r', 6).node();" \
+        "const l = bite.tex(stage, 'x', 320, 200); beat('A'); beat('B');"
+    built_page(home, one(scene).replace('>c</figcaption>', f'>{WORDS * 30}</figcaption>', 1))
+    page = browse(size=(450, 800))
+    c = caption_box(page)
+    assert c["scrolls"] and not c["two"] and c["size"] == 21
+    assert page.evaluate("document.querySelector('section.on figcaption.on').textContent.length") == len(WORDS * 30)
+    page.evaluate("document.querySelector('section.on').scrollTop = 300")
+    page.wait_for_timeout(100)
+    assert page.evaluate("off()") < 1
+    page.keyboard.press("ArrowRight")
+    assert page.evaluate("document.querySelector('section.on').scrollTop") == 0
 
 
 def test_a_resized_window_rebuilds_the_scene_at_the_same_beat(home, browse):
@@ -1023,12 +1162,12 @@ def test_the_beat_count_is_whole_in_a_narrow_window_with_a_mouse(home, browse):
     assert page.inner_text(".bite-title :last-child") == "1/1" and count[0] < count[1] <= title[1] <= link[0]
 
 
-def test_the_app_alone_has_ask_and_ping_and_the_link_is_an_icon(home, browse):
+def test_the_app_alone_has_ask_and_send_and_the_link_is_an_icon(home, browse):
     example(home, "softmax")
     web, app = browse("softmax"), browse("softmax", app={})
-    assert web.locator(".bite-ask, .bite-ping").count() == 0
-    ask, ping, title = app.evaluate("['.bite-ask', '.bite-ping', '.bite-title'].map(n => document.querySelector(n).getBoundingClientRect().x)")
-    assert ask < ping < title and app.is_visible(".bite-ask") and app.is_visible(".bite-ping")
+    assert web.locator(".bite-ask, .bite-send").count() == 0
+    ask, send, title = app.evaluate("['.bite-ask', '.bite-send', '.bite-title'].map(n => document.querySelector(n).getBoundingClientRect().x)")
+    assert ask < send < title and app.is_visible(".bite-ask") and app.is_visible(".bite-send")
     assert app.inner_text(".bite-link") == "" and app.locator(".bite-link svg").count() == 1
 
 
@@ -1040,8 +1179,13 @@ def ask_at(page, x, y, text=None):
         page.click(".bite-q-ok")
 
 
-def stored(page, name):
-    return page.evaluate(f"files[{json.dumps(name)}] ?? null")
+def stored(page, state="draft"):
+    """The questions in one state folder, oldest first."""
+    return sorted(page.evaluate(f"Object.values(files.{state})"), key=lambda q: q["id"])
+
+
+def center(page, selector):
+    return page.evaluate("n => { const b = document.querySelector(n).getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }", selector)
 
 
 def test_a_question_is_pinned_where_the_reader_clicks_on_its_beat_and_kept(home, browse):
@@ -1049,12 +1193,11 @@ def test_a_question_is_pinned_where_the_reader_clicks_on_its_beat_and_kept(home,
     page = browse("softmax", app={})
     page.click(".bite-ask")
     assert page.evaluate("document.querySelector('.bite-ask').classList.contains('on')")
-    box = page.evaluate("(() => { const b = document.querySelector('svg.stage').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()")
+    box = center(page, "svg.stage")
     ask_at(page, *box, "Why these four?")
-    mark = page.evaluate("(() => { const b = document.querySelector('.bite-q.on').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()")
-    assert mark == pytest.approx(box, abs=1)
-    [q] = stored(page, "questions")
-    assert q["beat"] == "softmax/scores" and q["text"] == "Why these four?" and q["target"]
+    assert center(page, ".bite-q.on") == pytest.approx(box, abs=1)
+    [q] = stored(page)
+    assert q["beat"] == "softmax/scores" and q["text"] == "Why these four?" and q["target"] and re.fullmatch(r"[a-z0-9]+", q["id"])
     section = page.evaluate("(() => { const b = document.querySelector('section.on').getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; })()")
     assert [q["x"], q["y"]] == pytest.approx([(box[0] - section[0]) / section[2], (box[1] - section[1]) / section[3]], abs=0.002)
     caption = page.evaluate("(() => { const b = document.querySelector('figcaption.on').getBoundingClientRect(); return [b.x + 10, b.y + 10]; })()")
@@ -1065,8 +1208,8 @@ def test_a_question_is_pinned_where_the_reader_clicks_on_its_beat_and_kept(home,
     page.keyboard.press("ArrowRight")
     assert page.locator(".bite-q.on").count() == 0
     page.keyboard.press("ArrowLeft")
-    assert page.locator(".bite-q.on").count() == 1 and len(stored(page, "questions")) == 1
-    again = browse("softmax", app={"questions": stored(page, "questions")})
+    assert page.locator(".bite-q.on").count() == 1 and len(stored(page)) == 1
+    again = browse("softmax", app={"draft": {q["id"]: q}})
     assert again.locator(".bite-q.on").count() == 1
 
 
@@ -1078,40 +1221,42 @@ def test_a_question_names_the_text_or_the_kind_of_thing_clicked(home, browse):
     stage = page.locator("svg.stage").bounding_box()
     ask_at(page, stage["x"] + stage["width"] - 20, stage["y"] + stage["height"] - 20, "empty")  # the drawing itself, and its labels are not the answer
     for at, said in (("svg.stage rect", "rect"), ("svg.stage text >> nth=1", "0.50"), ("figcaption.on", "c")):
+        page.wait_for_timeout(5)  # an id is the time in ms
         box = page.locator(at).bounding_box()
         ask_at(page, box["x"] + 3, box["y"] + box["height"] / 2, said)
-    assert [(q["target"], q["text"]) for q in stored(page, "questions")] == [("svg", "empty"), ("rect", "rect"), ("0.50", "0.50"), ("c", "c")]
+    assert [(q["target"], q["text"]) for q in stored(page)] == [("svg", "empty"), ("rect", "rect"), ("0.50", "0.50"), ("c", "c")]
 
 
-def test_q_held_asks_and_cancel_delete_and_the_corner_x_take_a_question_away(home, browse):
+def test_cmd_click_asks_and_cancel_delete_and_the_corner_x_take_a_question_away(home, browse):
     example(home, "softmax")
     page = browse("softmax", app={})
-    page.keyboard.down("q")
+    page.keyboard.down("q")  # the old key asks nothing, and nor does a plain click
     page.mouse.click(500, 300)
     page.keyboard.up("q")
+    assert page.locator(".bite-q, .bite-q-edit").count() == 0
+    cmd_click = lambda: page.click("svg.stage", modifiers=["Meta"], position={"x": 300, "y": 200})
+    cmd_click()
     assert page.inner_text(".bite-q-no") == "Cancel"
     page.click(".bite-q-no")
-    assert page.locator(".bite-q").count() == 0 and stored(page, "questions") is None
-    page.mouse.click(400, 300)  # q went up in the editor, and asking ended there too
-    assert page.locator(".bite-q, .bite-q-edit").count() == 0
-    page.keyboard.down("q")
-    ask_at(page, 500, 300, "first")
-    page.keyboard.up("q")
+    assert page.locator(".bite-q").count() == 0 and stored(page) == []
+    cmd_click()
+    page.fill(".bite-q-edit textarea", "first")
+    page.click(".bite-q-ok")
     page.mouse.click(400, 300)  # not asking now: a click on the picture adds nothing
     assert page.locator(".bite-q").count() == 1
     page.click(".bite-q")
     assert page.inner_text(".bite-q-no") == "Delete" and page.input_value(".bite-q-edit textarea") == "first"
     page.fill(".bite-q-edit textarea", "second")
     page.keyboard.press("Meta+Enter")
-    assert [q["text"] for q in stored(page, "questions")] == ["second"]
+    assert [q["text"] for q in stored(page)] == ["second"]
     page.click(".bite-q")
     page.click(".bite-q-no")
-    assert stored(page, "questions") == [] and page.locator(".bite-q").count() == 0
-    page.keyboard.down("q")
-    ask_at(page, 500, 300, "third")
-    page.keyboard.up("q")
+    assert stored(page) == [] and page.locator(".bite-q").count() == 0
+    cmd_click()
+    page.fill(".bite-q-edit textarea", "third")
+    page.click(".bite-q-ok")
     page.click(".bite-q-x")
-    assert stored(page, "questions") == [] and page.locator(".bite-q, .bite-q-edit").count() == 0
+    assert stored(page) == [] and page.locator(".bite-q, .bite-q-edit").count() == 0
 
 
 @pytest.mark.parametrize("size, at", [((1280, 800), (1250, 600)), ((1280, 800), (40, 60)), ((450, 800), (420, 560))])
@@ -1125,26 +1270,25 @@ def test_the_editor_stays_in_the_window_and_is_a_modal_in_portrait(home, browse,
     assert page.evaluate("document.querySelector('.bite-q-edit').classList.contains('modal')") is (size[0] < size[1])
 
 
-def test_ping_hands_every_question_to_the_agent_and_takes_it_off_the_picture(home, browse):
+def test_send_moves_every_draft_to_sent_and_a_sent_mark_waits_until_it_is_resolved(home, browse):
     example(home, "softmax")
     page = browse("softmax", app={})
     page.click(".bite-ask")
     ask_at(page, 500, 300, "a")
+    page.wait_for_timeout(5)
     ask_at(page, 600, 300, "b")
-    page.click(".bite-ping")
-    page.wait_for_function("files.ping")
-    assert [q["text"] for q in stored(page, "ping")["questions"]] == ["a", "b"]
-    assert stored(page, "questions") == [] and page.locator(".bite-q").count() == 0
-    page.click(".bite-ping")
+    page.click(".bite-send")
+    page.wait_for_selector(".bite-toast:has-text('Sent 2 questions')")
+    assert [q["text"] for q in stored(page, "sent")] == ["a", "b"] and stored(page) == []
+    assert page.locator(".bite-q.on.sent").count() == 2 and page.locator(".bite-q.sent .bite-q-x").count() == 0
+    page.click(".bite-ask")
+    page.click(".bite-q.sent >> nth=0")  # read only: no editor
+    assert page.locator(".bite-q-edit").count() == 0
+    page.click(".bite-send")
     page.wait_for_selector(".bite-toast:has-text('No questions to send')")
-    ask_at(page, 700, 300, "c")
-    page.click(".bite-ping")
-    page.wait_for_function("files.ping.questions.length === 3")  # the agent has read nothing yet
-    page.evaluate("delete files.ping")  # the agent reads it
-    ask_at(page, 500, 300, "d")
-    page.click(".bite-ping")
-    page.wait_for_function("files.ping")
-    assert [q["text"] for q in stored(page, "ping")["questions"]] == ["d"]
+    first = stored(page, "sent")[0]["id"]
+    page.evaluate(f"delete files.sent[{json.dumps(first)}]; bite.refreshQuestions()")  # what the app does after bites resolve
+    page.wait_for_function("document.querySelectorAll('.bite-q.sent').length === 1")
 
 
 def test_the_keys_list_shows_every_key_and_changes_them(home, browse):
@@ -1183,18 +1327,47 @@ def test_the_keys_list_shows_every_key_and_changes_them(home, browse):
     assert app.inner_text(".bite-keys-row:has-text('Reopen Closed Tab') .bite-chip") == "⇧⌘Y"
 
 
-def test_listen_waits_for_a_ping_and_prints_it_once(home):
+def sent(bite: Path, **q) -> dict:
+    """A question as Bites.app leaves it after send."""
+    q = {"id": "k9", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?", **q}
+    (bite / "questions/sent").mkdir(parents=True, exist_ok=True)
+    (bite / f"questions/sent/{q['id']}.json").write_text(json.dumps(q))
+    return q
+
+
+def test_listen_prints_every_sent_question_once_and_keeps_listening(home):
     bite = example(home, "softmax")
+    example(home, "sigmoid")  # never opened in the app: no questions folder
+    sent(bite)
     env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
-    listen = subprocess.Popen([CLI, "listen", "softmax"], stdout=subprocess.PIPE, text=True, env=env)
-    time.sleep(2)
+    listen = subprocess.Popen([CLI, "listen", "softmax", "sigmoid"], stdout=subprocess.PIPE, text=True, env=env)
+    lines = []
+    read = lambda: lines.append(listen.stdout.readline())
+    for _ in range(3):
+        read()
+    assert 'Question k9 about bite://softmax, at softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down' in lines[0]
+    assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in lines[0] and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
+    assert lines[1].strip() == "Why e?" and lines[2].strip() == "When it is answered: bites resolve softmax k9"
+    sent(bite, id="m2", text="And the sum?")
+    for _ in range(4):
+        read()
+    assert lines[3] == "\n" and "Question m2" in lines[4] and lines[5].strip() == "And the sum?"  # k9 is not printed again
     assert listen.poll() is None
-    q = {"id": "k9", "beat": "softmax/exponentiate", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?"}
-    (bite / "ping.json").write_text(json.dumps({"questions": [q]}))
-    out = listen.communicate(timeout=10)[0]
-    assert "1 question about bite://softmax, sent from Bites.app:" in out and 'At softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down' in out and "Why e?" in out
-    assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in out and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
-    assert not (bite / "ping.json").exists()
+    listen.kill()
+
+
+def test_resolve_takes_named_questions_or_all_and_refuses_an_unknown_id(home):
+    a, b = example(home, "softmax"), example(home, "sigmoid")
+    for bite, ids in ((a, ("k1", "k2", "k3")), (b, ("s1",))):
+        for i in ids:
+            sent(bite, id=i)
+    names = lambda bite: sorted(p.stem for p in (bite / "questions/sent").glob("*.json"))
+    r = bites(home, "resolve", "softmax", "k1", "zz")
+    assert r.returncode != 0 and "no sent question zz" in r.stderr and names(a) == ["k1", "k2", "k3"]  # nothing goes
+    assert bites(home, "resolve", "softmax", "k1").returncode == 0 and names(a) == ["k2", "k3"]
+    assert bites(home, "resolve", "softmax").stdout.strip() == "resolved 2 questions" and names(a) == [] and names(b) == ["s1"]
+    assert bites(home, "resolve").returncode != 0
+    assert bites(home, "resolve", "--all").returncode == 0 and names(b) == []
 
 
 @pytest.mark.parametrize("flags, size, labels", [
@@ -1289,28 +1462,42 @@ def test_app_keeps_one_tab_per_bite_and_restores_tabs_in_order(app):
     assert session(links) == links
 
 
-def test_the_app_marks_its_pages_keeps_their_files_and_changes_its_keys(app):
+def test_the_app_keeps_question_files_moves_them_on_send_redraws_on_resolve_and_changes_its_keys(app):
     home, launch, quit_app, send, session = app
     script = """<script>if (window.biteApp) addEventListener('load', async () => {
       await new Promise(r => { const t = setInterval(() => { if (bite.ready) { clearInterval(t); r(); } }, 50); });
+      const report = (id, text) => biteApp.post('questions', { op: 'write', question: { id, beat: 'c/a', x: 0, y: 0, target: 'svg', text } });
       await biteApp.post('keys', { op: 'reset' });
       const { menu } = await biteApp.post('keys', { op: 'get' });
       const reopen = menu.find(m => m.title === 'Reopen Closed Tab');
       const moved = (await biteApp.post('keys', { op: 'menu', id: reopen.id, key: 'y', mods: ['shift', 'command'] })).find(m => m.id === reopen.id);
-      const refused = await biteApp.post('store', { name: '../x', value: 1 }).then(() => null, e => String(e));
-      await biteApp.post('store', { name: 'questions', value: { reopen, moved, refused, ask: !!document.querySelector('.bite-ask'),
-        next: menu.filter(m => m.title === 'Show Next Tab').map(m => [m.key, m.mods.join(' ')]).sort() } });
+      const refused = await report('../x', '').then(() => null, e => String(e));
+      await report('q1', 'Why?');
+      const sent = await biteApp.post('questions', { op: 'send' });
+      const redraw = bite.refreshQuestions;
+      bite.refreshQuestions = async () => { await redraw(); if (!document.querySelector('.bite-q.sent')) await report('resolved', 'redrawn'); };
+      await report('keys', JSON.stringify({ reopen, moved, refused, sent, listed: await biteApp.post('questions', { op: 'list' }),
+        next: menu.filter(m => m.title === 'Show Next Tab').map(m => [m.key, m.mods.join(' ')]).sort() }));
     });</script>"""
     write(home / "bites", html(script), "files")
     build(home / "bites", "files")
     launch(home / "bites/files.bite")
-    file, deadline = home / "bites/files.bite/questions.json", time.time() + 20
-    while not file.exists() and time.time() < deadline:
-        time.sleep(0.2)
-    got = json.loads(file.read_text())
-    assert got["ask"] is True and got["refused"] and not (home / "bites/x.json").exists()
+    questions = home / "bites/files.bite/questions"
+
+    def wait_for(path):
+        deadline = time.time() + 20
+        while not path.exists() and time.time() < deadline:
+            time.sleep(0.2)
+        return json.loads(path.read_text())
+
+    got = json.loads(wait_for(questions / "draft/keys.json")["text"])
+    assert got["refused"] and not (home / "bites/files.bite/x.json").exists() and not (questions / "x.json").exists()
+    assert got["sent"] == 1 and [q["text"] for q in got["listed"]["sent"]] == ["Why?"] and (questions / "sent/q1.json").exists()
     assert (got["reopen"]["key"], got["reopen"]["mods"], got["moved"]["key"]) == ("t", ["shift", "command"], "y")
     assert got["next"] == [["]", "shift command"], ["right", "option command"], ["tab", "control"]]
+    r = bites(home / "bites", "resolve", "files", "q1")
+    assert r.returncode == 0, r.stderr
+    assert wait_for(questions / "draft/resolved.json")["text"] == "redrawn"
 
 
 def test_a_link_that_launches_the_app_wins_over_the_restored_session(app):

@@ -20,7 +20,8 @@ LIB="$HOME/.local/lib/bites"
 mkdir -p "$LIB"
 rsync -a --delete --exclude .venv --exclude __pycache__ "$HERE/bites" "$HERE/runtime" "$HERE/pyproject.toml" "$HERE/uv.lock" "$LIB/"
 uv sync --frozen --no-dev --project "$LIB"
-printf '#!/bin/sh\nexec uv run --frozen -q --no-dev --project "%s" bites "$@"\n' "$LIB" > "$HOME/.local/bin/bites"
+# uv by its absolute path: Bites.app runs this wrapper, and an app's PATH has no ~/.local/bin.
+printf '#!/bin/sh\nexec "%s" run --frozen -q --no-dev --project "%s" bites "$@"\n' "$(command -v uv)" "$LIB" > "$HOME/.local/bin/bites"
 chmod +x "$HOME/.local/bin/bites"
 # Headless WebKit for `bites build` checks, owned by bites.
 PLAYWRIGHT_BROWSERS_PATH="$DATA/playwright" uv run --frozen --no-dev --project "$LIB" playwright install webkit
