@@ -47,11 +47,16 @@ final class BiteDocument: NSDocument, WKNavigationDelegate {
         watchSent()
     }
 
+    /// A bite whose folder cannot hold questions still opens. Its page shows why it has none.
     private func watchSent() {
         let sent = Questions.folder(fileURL!, "sent")
-        for state in ["draft", "sent"] { try! FileManager.default.createDirectory(at: Questions.folder(fileURL!, state), withIntermediateDirectories: true) }
+        do {
+            for state in ["draft", "sent"] { try FileManager.default.createDirectory(at: Questions.folder(fileURL!, state), withIntermediateDirectories: true) }
+        } catch {
+            return  // the page's first list of questions fails with this error and shows it
+        }
         let fd = open(sent.path, O_EVTONLY)
-        precondition(fd >= 0, "cannot watch \(sent.path)")
+        guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
         source.setEventHandler { [weak self] in self?.webView.evaluateJavaScript("bite.refreshQuestions?.()") }
         source.setCancelHandler { Darwin.close(fd) }

@@ -58,10 +58,14 @@ def cmd_caption(args) -> None:
         if args.n >= len(found) or found[args.n].group(2) != edit["was"]:
             sys.exit(f"bites: caption {args.n} of {bite.stem} changed since the page was built. Reload and edit again")
         m = found[args.n]
-        (bite / "bite.html").write_text(src[:m.start(2)] + edit["text"] + src[m.end(2):])
+        mine = src[:m.start(2)] + edit["text"] + src[m.end(2):]
+        (bite / "bite.html").write_text(mine)
         try:
             build(bite)
         except BaseException:  # a failed build, a crash or Ctrl-C: the page and its source stay one pair
+            # An agent's edit made during the build is not under the lock, and is kept.
+            if (bite / "bite.html").read_text() != mine:
+                sys.exit("bites: bite.html changed during the build, so the caption edit was not undone. Check the caption")
             (bite / "bite.html").write_text(src)
             raise
     print(f"built bite://{bite.stem}")
@@ -98,6 +102,10 @@ def _sent(bite: Path) -> list[Path]:
     return sorted((bite / "questions/sent").glob("*.json"))
 
 
+# x and y are fractions of the page above the bar. A portrait page scrolls, and its shot shows only the first screen.
+WHERE = {"landscape": "the picture above the bar, in landscape", "portrait": "the whole scrolled page above the bar, in portrait"}
+
+
 def cmd_listen(args) -> None:
     """Prints every question sent from Bites.app, then each new one once, until it is stopped."""
     named = [_bite(s, "bite.html") for s in args.slugs]
@@ -112,7 +120,7 @@ def cmd_listen(args) -> None:
             bite = f.parent.parent.parent
             shot = bite / f".build/shots/light {q['orientation']}" / f"{q['beat'].replace('/', ' ')}.png"
             print(f"Question {q['id']} about bite://{bite.stem}, at {q['beat']}, on \"{q['target']}\", {q['x']:.0%} across and "
-                  f"{q['y']:.0%} down the picture above the bar, in {q['orientation']} ({shot}):\n   {q['text']}\n"
+                  f"{q['y']:.0%} down {WHERE[q['orientation']]} ({shot}):\n   {q['text']}\n"
                   f"   When it is answered: bites resolve {bite.stem} {q['id']}\n", flush=True)
         time.sleep(1)  # a sent question reaches the agent within a second, for one glob per bite
 

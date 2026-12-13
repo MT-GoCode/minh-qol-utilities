@@ -333,6 +333,21 @@ def test_a_stale_caption_edit_is_refused_and_a_failed_build_puts_the_source_back
     assert code != 0 and "KaTeX" in said and (bite / "bite.html").read_text() == source
 
 
+def test_a_failed_caption_build_keeps_an_edit_made_to_bite_html_meanwhile(home):
+    bite = write(home, EDITED)
+    build(home)
+    run, edit = edit_caption(home, 1, "b", "$\\frac{1}$")
+    run.stdin.write(edit)
+    run.stdin.close()
+    deadline = time.time() + 20
+    while "frac" not in (bite / "bite.html").read_text() and time.time() < deadline:
+        time.sleep(0.05)
+    agent = (bite / "bite.html").read_text().replace("spans two lines", "spans two lines, said the agent")
+    (bite / "bite.html").write_text(agent)  # an agent's edit during the build, which takes no lock
+    assert run.wait(timeout=120) != 0 and "changed during the build" in run.stderr.read()
+    assert (bite / "bite.html").read_text() == agent
+
+
 def test_two_caption_edits_at_once_both_survive(home):
     bite = write(home, EDITED)
     build(home)
@@ -359,8 +374,9 @@ def test_a_figcaption_inside_a_script_is_text_and_the_real_caption_is_still_edit
     assert "'<figcaption>x</figcaption>'" in (bite / "bite.html").read_text() and ">c</figcaption>" in (bite / "bite.html").read_text()
 
 
-def test_a_caption_that_needs_an_unreadable_font_in_landscape_fails_the_build(home):
-    write(home, captions(WORDS * 400))
+def test_a_landscape_caption_builds_down_to_an_11px_font_and_fails_below(home):
+    built_page(home, captions(WORDS * 48))  # needs about 12.1 px
+    write(home, captions(WORDS * 64))  # needs about 10 px
     assert "Split it into more beats" in refused(home)
 
 
@@ -674,6 +690,17 @@ def test_copy_of_display_math_gives_double_dollars(home, browse):
     assert plain.startswith("$$x^2 + y^2$$") and plain.strip().endswith("after.")
 
 
+def test_copy_of_everything_leaves_out_hidden_captions_and_keeps_line_breaks(home, browse):
+    built_page(home, captions("First $x$ beat.", "Hidden $y$ beat.", beats="AB"))
+    plain = browse().evaluate("""() => {
+        getSelection().selectAllChildren(document.body);
+        const dt = new DataTransfer();
+        document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
+        return dt.getData('text/plain');
+    }""")
+    assert "First $x$ beat." in plain and "Hidden" not in plain and "\n" in plain
+
+
 def test_the_caption_editor_of_a_long_landscape_caption_stays_in_the_window_and_esc_restores_the_columns(home, browse):
     built_page(home, captions(WORDS * 40))
     page = browse(app={})
@@ -684,12 +711,15 @@ def test_the_caption_editor_of_a_long_landscape_caption_stays_in_the_window_and_
     assert caption_box(page)["two"] and caption_box(page)["size"] < 21
 
 
-def test_a_question_pinned_in_portrait_says_portrait(home, browse):
+def test_a_question_pinned_in_portrait_says_portrait_and_shows_only_in_portrait(home, browse):
     example(home, "softmax")
     page = browse("softmax", size=(450, 800), app={})
     page.click(".bite-ask")
     ask_at(page, 225, 200, "here")
-    assert [q["orientation"] for q in stored(page)] == ["portrait"]
+    [q] = stored(page)
+    assert q["orientation"] == "portrait"
+    assert browse("softmax", app={"draft": {q["id"]: q}}).locator(".bite-q").count() == 0
+    assert browse("softmax", size=(450, 800), app={"draft": {q["id"]: q}}).locator(".bite-q.on").count() == 1
 
 
 def test_code_marks_and_lines_are_addressable(softmax_page):

@@ -165,15 +165,21 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
     }
     page = re.sub(r"\{\{(\w+)\}\}", lambda m: fill[m.group(1)], (RUNTIME / "template.html").read_text())
     index = bite / "index.html"
-    draft = bite / ".index.html"  # replaces the last good page only when it passes
+    draft = bite / ".index.html"  # replaces the last good page only when every step passes, as the build's last write
     draft.write_text(page)
     try:
         sun, views = check(draft, page[:page.rindex(body)].count("\n"))
-    except BiteError:
-        draft.unlink()
-        raise
-    os.replace(draft, index)
+        status = _record(bite, out, views, sun, mode, orientation, title, tags,
+                         f"{len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached", t0)
+        os.replace(draft, index)
+    finally:
+        draft.unlink(missing_ok=True)
+    return status
 
+
+def _record(bite: Path, out: Path, views: dict, sun: str, mode: str, orientation: str, title: re.Match, tags: str,
+            blocks: str, t0: float) -> str:
+    """Writes the shots, meta.json and the grid of a checked build, and returns its status."""
     modes = colors.MODES if mode == "both" else [sun if mode == "sun" else mode]
     orientations = colors.ORIENTATIONS if orientation == "both" else [orientation]
     beats, grids = list(views[colors.VIEWS[0]]), []
@@ -196,6 +202,6 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
         "built": time.time(),
     }
     _replace(out / "meta.json", json.dumps(meta, indent=1))
-    status = f"built bite://{bite.stem} | {len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached | {time.time() - t0:.1f}s"
+    status = f"built bite://{bite.stem} | {blocks} | {time.time() - t0:.1f}s"
     grid(grids, status).save(out / "grid.png")
     return "\n".join([status, *(label for label, *_ in grids)])

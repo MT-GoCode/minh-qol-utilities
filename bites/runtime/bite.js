@@ -131,8 +131,12 @@
       const tex = k.querySelector('annotation').textContent;
       k.replaceWith(k.classList.contains('katex-display') ? `$$${tex}$$` : `$${tex}$`);
     });
-    e.clipboardData.setData('text/plain', copied.textContent);
+    // innerText needs the copy laid out: it keeps line breaks and leaves out hidden text (other beats' captions).
+    copied.style.cssText = 'position: fixed; left: -99999px; top: 0';
+    document.body.append(copied);
+    e.clipboardData.setData('text/plain', copied.innerText);
     e.clipboardData.setData('text/html', copied.innerHTML);
+    copied.remove();
     e.preventDefault();
   });
 
@@ -223,6 +227,7 @@
     if (portrait) return;
     const box = c.section.querySelector('.bite-captions'), room = c.section.clientHeight / 2;
     box.style.maxHeight = `${room}px`;
+    c.room = room;
     const fits = f => f.offsetHeight <= room && f.scrollWidth <= f.clientWidth;
     for (const f of c.captions) {
       if (f.offsetHeight > LINES * parseFloat(getComputedStyle(f).lineHeight) + 1) f.classList.add('two');
@@ -233,7 +238,7 @@
         if (fits(f)) lo = (lo + hi) / 2; else hi = (lo + hi) / 2;
       }
       f.style.fontSize = `${lo}px`;
-      if (checking && lo < SMALLEST) fail(`the caption of "${f.dataset.beat}" needs a ${lo.toFixed(1)}px font to fit a landscape window. Split it into more beats`);
+      if (checking && lo < SMALLEST) fail(`the caption of "${f.dataset.beat}" needs a ${lo.toFixed(2)}px font to fit a landscape window. Split it into more beats`);
     }
   }
 
@@ -434,7 +439,9 @@
   // the section's scroll size, so a mark keeps its spot in a section that scrolls.
   function draw() {
     const shown = new Map([...drafts, ...(editor?.fresh ? [editor.q] : [])].map(q => [`draft:${q.id}`, q])
-      .concat(sent.map(q => [`sent:${q.id}`, q])).filter(([, q]) => bite.beats.some(b => b.id === q.beat)));
+      .concat(sent.map(q => [`sent:${q.id}`, q]))
+      // A spot is a fraction of one orientation's page, and the other lays the beat out differently.
+      .filter(([, q]) => q.orientation === (portrait ? 'portrait' : 'landscape') && bite.beats.some(b => b.id === q.beat)));
     marks.forEach((m, key) => { if (!shown.has(key)) { m.remove(); marks.delete(key); } });
     shown.forEach((q, key) => {
       if (!marks.has(key)) marks.set(key, mark(q, key.startsWith('sent')));
@@ -567,7 +574,7 @@
     f.style.fontSize = '';
     f.replaceChildren(text);
     // In landscape the box is at most half the section, and the text box scrolls inside it.
-    text.style.height = `${Math.min(text.scrollHeight + 4, parseFloat(f.parentElement.style.maxHeight) || Infinity)}px`;
+    text.style.height = `${Math.min(text.scrollHeight + 4, portrait ? Infinity : bite.beats[cur].concept.room)}px`;
     text.focus();
     text.addEventListener('keydown', async e => {
       if (e.key === 'Escape') restore();
@@ -648,7 +655,8 @@
     if (app) ({ page: custom, menu } = await app.post('keys', { op: 'get' }));
     else custom = JSON.parse(localStorage.getItem('bites-keys') ?? '{}');
     makeBar();
-    if (app) await startQuestions();
+    // A bite still shows when its questions cannot be read, with the reason over it.
+    if (app) await startQuestions().catch(e => showError(`questions: ${e.message}`));
     // A key that the keys list waits for goes to it alone.
     window.addEventListener('keydown', e => {
       if (!capture || ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;  // a modifier waits for its key
