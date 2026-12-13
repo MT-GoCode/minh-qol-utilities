@@ -691,7 +691,7 @@ def test_a_double_click_in_the_app_edits_the_caption_source_and_esc_puts_it_back
     assert page.evaluate("posted.find(([n]) => n === 'caption')") == ["caption", {"n": 0, "was": "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines.", "text": "Now $x^2$ and <em>more</em>."}]
     assert page.locator("section.on figcaption.on .katex").count() == 1 and page.inner_text("section.on figcaption.on em") == "more"
     assert page.evaluate("location.hash") == "#c/a"
-    page.evaluate("() => { window.biteApp.post = async () => { throw new Error('the build failed'); }; }")
+    page.evaluate("() => { const post = window.biteApp.post; window.biteApp.post = async (n, b) => { if (n === 'caption') throw new Error('the build failed'); return post(n, b); }; }")
     page.dblclick("section.on figcaption.on")
     page.locator("section.on figcaption.on textarea").fill("A typo $\\frac{1$ to fix")
     page.keyboard.press("Meta+Enter")
@@ -699,11 +699,18 @@ def test_a_double_click_in_the_app_edits_the_caption_source_and_esc_puts_it_back
     page.click(".bite-next")  # a new beat closes the editor
     page.click(".bite-prev")
     assert page.locator("figcaption textarea").count() == 0
-    page.evaluate("() => { window.biteApp.post = () => new Promise(() => {}); }")  # a build that is still running
+    page.evaluate("() => { const post = window.biteApp.post; window.biteApp.post = (n, b) => (n === 'caption' ? new Promise((_, no) => { window.fail = () => no(new Error('late failure')); }) : post(n, b)); }")  # a build still running
     page.dblclick("section.on figcaption.on")
     page.keyboard.press("Meta+Enter")
     page.dblclick("section.on figcaption.on")
     assert page.locator("figcaption textarea").count() == 0  # one save at a time
+    page.click(".bite-next")  # the reader leaves the beat, and then the build fails
+    page.evaluate("fail()")
+    page.wait_for_selector(".bite-toast:has-text('late failure')")
+    page.click(".bite-prev")
+    assert page.locator("figcaption textarea").count() == 0
+    page.dblclick("section.on figcaption.on")
+    assert page.locator("section.on figcaption.on textarea").count() == 1
 
 
 def test_copy_of_display_math_gives_double_dollars(home, browse):
@@ -1412,6 +1419,16 @@ def test_the_editor_stays_in_the_window_and_is_a_modal_in_portrait(home, browse,
     l, t, r, b = page.evaluate("(() => { const b = document.querySelector('.bite-q-edit').getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; })()")
     assert 0 <= l and r <= size[0] and 0 <= t and b <= size[1] - 44
     assert page.evaluate("document.querySelector('.bite-q-edit').classList.contains('modal')") is (size[0] < size[1])
+
+
+def test_a_failed_question_write_says_so_and_keeps_the_editor(home, browse):
+    example(home, "softmax")
+    page = browse("softmax", app={})
+    page.evaluate("() => { const post = window.biteApp.post; window.biteApp.post = (n, b) => (b.op === 'write' ? Promise.reject(new Error('disk full')) : post(n, b)); }")
+    page.click(".bite-ask")
+    ask_at(page, 500, 300, "lost?")
+    page.wait_for_selector(".bite-toast:has-text('disk full')")
+    assert page.input_value(".bite-q-edit textarea") == "lost?" and stored(page) == []
 
 
 def test_send_moves_every_draft_to_sent_and_a_sent_mark_waits_until_it_is_resolved(home, browse):

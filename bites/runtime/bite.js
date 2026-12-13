@@ -500,7 +500,7 @@
     const submit = async () => {
       if (!text.value.trim()) return;
       const next = { ...q, text: text.value.trim() };
-      await ask('write', { question: next });
+      try { await ask('write', { question: next }); } catch (e) { return bite.toast(e.message); }  // the editor stays open
       drafts = drafts.some(o => o.id === q.id) ? drafts.map(o => (o.id === q.id ? next : o)) : [...drafts, next];
       closeEditor();
     };
@@ -541,7 +541,7 @@
   async function drop(id) {
     if (editor?.q.id === id) closeEditor();
     if (!drafts.some(q => q.id === id)) return;
-    await ask('delete', { id });
+    try { await ask('delete', { id }); } catch (e) { return bite.toast(e.message); }
     drafts = drafts.filter(q => q.id !== id);
     draw();
   }
@@ -560,7 +560,7 @@
     // Capture: a click that asks is not also a click on the bite.
     document.addEventListener('click', e => {
       const section = e.target.closest('body > section.on');
-      if (!(asking || e.metaKey) || !section || e.target.closest('.bite-q, .bite-q-edit')) return;
+      if (!(asking || e.metaKey) || !section || e.target.closest('.bite-ui')) return;  // a click on a control is the control's
       e.preventDefault();
       e.stopPropagation();
       pin(section, e);
