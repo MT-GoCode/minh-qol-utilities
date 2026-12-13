@@ -236,7 +236,8 @@
     cur = i;
     onBeat.forEach(f => f(b));
     title.replaceChildren(el('span', '', `${c.name} · ${b.name}`), el('span', '', `${i + 1}/${bite.beats.length}`));
-    if (shown === b.id) return;  // WebKit allows 100 replaceState calls per 10 s
+    // WebKit allows 100 replaceState calls per 10 s, and the check steps through every beat faster.
+    if (shown === b.id || checking) return;
     shown = b.id;
     history.replaceState(null, '', `${address({})}#${b.id}`);
     app?.post('bite', b.id);
