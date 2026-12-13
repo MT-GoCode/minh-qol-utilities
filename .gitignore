@@ -60,6 +60,8 @@ multistreamviewer/.build/
 multistreamviewer/build/
 stayup/.build/
 stayup/build/
+rotate/.build/
+rotate/build/
 
 # build/dist artifacts (never commit)
 blockrem/.build/
