@@ -14,12 +14,16 @@ TLMGR="$(ls "$DATA"/tinytex/TinyTeX/bin/*/tlmgr)"
 "$TLMGR" update --self
 "$TLMGR" install standalone lm pgf pgfplots dvisvgm xcolor amsmath amsfonts tools preview xkeyval latex-bin
 
-# The bites command runs this checkout in its locked environment.
-uv sync --frozen --project "$HERE"
-printf '#!/bin/sh\nexec uv run --frozen -q --project "%s" bites "$@"\n' "$HERE" > "$HOME/.local/bin/bites"
+# The bites command runs an installed copy, never this checkout: `git pull && ./setup.sh` redeploys. The copy is
+# what bites reads at run time: the package, runtime/ (RUNTIME is beside the package) and the lockfile.
+LIB="$HOME/.local/lib/bites"
+mkdir -p "$LIB"
+rsync -a --delete --exclude .venv --exclude __pycache__ "$HERE/bites" "$HERE/runtime" "$HERE/pyproject.toml" "$HERE/uv.lock" "$LIB/"
+uv sync --frozen --no-dev --project "$LIB"
+printf '#!/bin/sh\nexec uv run --frozen -q --no-dev --project "%s" bites "$@"\n' "$LIB" > "$HOME/.local/bin/bites"
 chmod +x "$HOME/.local/bin/bites"
 # Headless WebKit for `bites build` checks, owned by bites.
-PLAYWRIGHT_BROWSERS_PATH="$DATA/playwright" uv run --frozen --project "$HERE" playwright install webkit
+PLAYWRIGHT_BROWSERS_PATH="$DATA/playwright" uv run --frozen --no-dev --project "$LIB" playwright install webkit
 
 # Bites.app in ~/Applications (no admin needed), registered for .bite and bite://.
 "$HERE/app/build.sh"
