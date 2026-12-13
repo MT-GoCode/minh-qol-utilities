@@ -31,7 +31,7 @@ enum SafeApps {
     /// Never removable — losing this spare is self-defeating.
     static let unremovableBIDs: Set<String> = ["com.minh.demonlock"]
 
-    /// Baked, unremovable blocklist: bundle ids `register` refuses. Browsers (every variant) + the Paseo
+    /// Baked, unremovable blocklist: bundle ids `register` refuses. Browsers (every variant) + the T3 Code
     /// desktop UI — sparing any of them would defeat the whole point of a lockout. [Minh]
     static let blocklistBIDs: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
@@ -42,7 +42,7 @@ enum SafeApps {
         "company.thebrowser.Browser", "company.thebrowser.dia",
         "com.operasoftware.Opera", "com.operasoftware.OperaGX",
         "com.vivaldi.Vivaldi", "ru.yandex.desktop.yandex-browser",
-        "sh.paseo.desktop",
+        "com.t3tools.t3code",
     ]
 
     // MARK: - effective list
@@ -94,7 +94,7 @@ enum SafeApps {
         guard !app.bid.isEmpty, app.bid.count <= 255, app.bid.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_" }) else {
             return "bundle id looks invalid"
         }
-        if blocklistBIDs.contains(app.bid) { return "\(app.bid) is on the baked blocklist (browsers / paseo desktop) — never spareable" }
+        if blocklistBIDs.contains(app.bid) { return "\(app.bid) is on the baked blocklist (browsers / T3 Code desktop) — never spareable" }
         // Regime A (root-owned) never reads the team, so tid is unused there and may be empty — nothing
         // to validate. Only Regime B (--no-root-ownership) verifies a real Team ID, and refuses our own.
         if !app.rootOwned {

@@ -291,8 +291,9 @@ in `Sensors.swift`):
   let a browser renamed `com.minh.demonlock` be spared).
 
 **Baked blocklist (`register` refuses):** every browser bundle id (Chrome/Safari/Firefox/Edge/Brave/
-Arc/Opera/Vivaldi/Yandex, incl. beta/dev channels) and `sh.paseo.desktop` — sparing any of them would
-defeat the whole point. (The Paseo daemon runs under launchd as a node process, not as an app bundle.) `com.minh.demonlock` is **unremovable** (losing
+Arc/Opera/Vivaldi/Yandex, incl. beta/dev channels) and `com.t3tools.t3code` (the T3 Code desktop app) — sparing
+any of them would defeat the whole point. (The T3 Code background service runs under launchd as a node process, not
+as an app bundle.) `com.minh.demonlock` is **unremovable** (losing
 it → the agent dies on lockout → nuclear WindowServer loop).
 
 **The compiled default spare list is just `com.minh.demonlock` itself** — demonlock is standalone and coupled

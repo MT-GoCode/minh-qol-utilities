@@ -245,7 +245,7 @@ baked delay.** Each `show` renders an aligned table (`(none)` when empty).
 **What:** the whitelist of apps *spared* from the lockout kill. Only `com.minh.demonlock` is baked in and
 unremovable; everything else you register. Two regimes: **A** = a root‑owned bundle (team never
 checked — survives losing your Developer ID); **B** = `--no-root-ownership` third‑party app, needs
-its real 10‑char Apple **Team ID** (refused for your own team). Browsers + `sh.paseo.desktop` are a
+its real 10‑char Apple **Team ID** (refused for your own team). Browsers + `com.t3tools.t3code` (T3 Code) are a
 permanent blocklist — never spareable.
 
 | Command | sudo | |

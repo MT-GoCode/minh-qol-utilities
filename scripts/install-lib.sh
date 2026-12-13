@@ -187,22 +187,6 @@ dl_install_launchd() {  # <plist_src> <daemon|agent> [--as-user] [--sed K=V]... 
   dl_ok "launchd $kind $label"
 }
 
-# User-level (no root) LaunchAgent: write the plist from stdin into ~/Library/LaunchAgents, (re)load,
-# verify running. For browser-blitz / paseo, which run as you.
-dl_user_launchd() {  # <label>   (plist body on stdin)
-  local label="$1" dir="$HOME/Library/LaunchAgents" dst uid out i
-  dst="$dir/$label.plist"; uid="$(id -u)"
-  mkdir -p "$dir"; cat > "$dst"
-  launchctl bootout "gui/$uid/$label" 2>/dev/null || true; sleep 1
-  launchctl bootstrap "gui/$uid" "$dst" 2>/dev/null || launchctl kickstart -k "gui/$uid/$label" 2>/dev/null || true
-  for i in 1 2 3 4 5 6; do
-    out="$(launchctl print "gui/$uid/$label" 2>/dev/null)" || out=""
-    printf '%s' "$out" | grep -q "state = running" && printf '%s' "$out" | grep -qE "pid = [0-9]+" && { echo "  ✓ $label running"; return 0; }
-    sleep 1
-  done
-  echo "✗ gui/$uid/$label is not running (launchctl print gui/$uid/$label)" >&2; return 1
-}
-
 # ---------------------------------------------------------------- sudoers / spares
 
 # Refuse to write a passwordless grant if /usr/local[/bin] is user-writable (would be arbitrary root). H4.

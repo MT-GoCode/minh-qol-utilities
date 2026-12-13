@@ -591,7 +591,7 @@ usage:
   demonlock safe-apps remove <name>            # immediate (removing tightens — no sudo)
   sudo demonlock safe-apps set-delay "<dur>"   # delayed-register delay (must be 8h–168h)
   (root-owned needs ONLY the bundle id — its team is never checked. --no-root-ownership needs --tid.
-   optional --name overrides the auto-derived handle; browsers + paseo desktop are blocklisted.)
+   optional --name overrides the auto-derived handle; browsers + T3 Code desktop are blocklisted.)
 """
 
 func runSafeApps(_ args: [String]) {

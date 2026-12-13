@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""irreproachable — keep a Paseo agent working toward a goal until it says the goal is met.
+"""irreproachable — keep a T3 Code thread working toward a goal until its agent says the goal is met.
 
     irreproachable new "<goal>" [--steer-every DUR] [--idle-after DUR] [--steer-prompt TEXT] [--agent ID]
     irreproachable ack <nonce> [--agent ID]
@@ -13,24 +13,24 @@
     irreproachable --selftest [SECTION ...]
 
 One supervised service (`serve`, run by launchd or a systemd user unit) watches every goal on the machine. It
-re-sends the goal when the agent has sat idle, and steers it on a fixed cadence, interrupting a busy agent
-(the running command is backgrounded, not killed). Every message asks the agent to run `irreproachable ack <nonce>`; a message left
-unacknowledged means the agent cannot act, so the goal goes quiet (dormant) but stays registered until the agent
-acks, `paseo usage` shows capacity again, or `irreproachable revive` runs. A goal ends only when it is cleared,
-replaced, or its agent is gone. All state is files under ~/.irreproachable/<agent-id>/, so restarts lose nothing.
+re-sends the goal when the thread has sat idle, and steers it on a fixed cadence; a busy thread takes a message as
+its next turn. Every message asks the agent to run `irreproachable ack <nonce>`; a message left unacknowledged
+means the agent cannot act, so the goal goes quiet (dormant) but stays registered until the agent acks or
+`irreproachable revive` runs. A thread held at a usage limit stays busy until the reset, so a limit never makes a
+goal dormant. A goal ends only when it is cleared, replaced, or its thread is gone. All state is files under
+~/.irreproachable/<thread-id>/, so restarts lose nothing.
 """
 import argparse, collections, configparser, datetime, fcntl, json, os, re, select, shutil, signal, subprocess, sys, \
     tempfile, time, traceback, uuid
 
 WAITING_IDLE  = 1260  # while one of the agent's pacemaker runs is live: pacemaker EVERY_MAX 1200s (Minh's)
                       # + 60s; its pings wake the agent, so this much silence means nobody is watching it
-CALL_TIMEOUT  = int(os.environ.get("IRREPROACHABLE_CALL_TIMEOUT", "30"))   # ~25x the ~1.2 s wall of a paseo call;
+CALL_TIMEOUT  = int(os.environ.get("IRREPROACHABLE_CALL_TIMEOUT", "30"))   # ~33x the ~0.9 s wall of a t3 call;
                                                                           # the env override exists for the selftest
 START_WAIT    = 15    # launchd's 10 s ThrottleInterval (a job that just exited) + 5 s for Python and the first pass
 MUTE_MAX      = 3600  # Minh's number: a mute is at most 1h, and that is also the default
-BUSY          = ("running", "initializing")   # Paseo BUSY_STATUSES (agent-manager.js:173)
 C_LOCALE      = {**os.environ, "LC_ALL": "C"}
-NOT_DELIVERED = ("DAEMON_UNREACHABLE", "NO_PASEO", "SPAWN")   # the only codes that prove a send never reached Paseo
+NOT_DELIVERED = ("SERVER_DOWN", "NO_T3", "SPAWN")   # the only codes that prove a send never reached T3
 SELFTEST      = os.environ.get("IRREPROACHABLE_SELFTEST") == "1"   # the selftest's private service has no OS manager
 LABEL         = "com.minh.irreproachable"
 PLIST         = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
@@ -57,7 +57,7 @@ DEFAULT_CONF = """# irreproachable defaults -- used by `irreproachable new` for 
 #   goal prompt  re-sends the goal once the agent has sat idle for idle_after. 1m gives you time to
 #                interrupt it, type and rethink without it being prompted every time it stops. While
 #                one of the agent's pacemaker runs is live, the wait is 21m instead.
-#   steer        every steer_every, interrupting the agent if it is busy: the header
+#   steer        every steer_every, as the next turn if the agent is busy: the header
 #                "[Discuss the below ...]" followed by steer_text, with {goal} replaced by the goal.
 #
 # Durations are a number and s, m or h: 30s, 1m, 2h. steer_text continues on lines indented by four
@@ -173,6 +173,11 @@ def fmt(sec):
     return f"{h}h{m:02d}m{s:02d}s" if h else (f"{m}m{s:02d}s" if m else f"{s}s")
 
 
+def sid(aid):
+    """A thread id short enough to read and long enough to tell apart: T3 ids lead with "mcp:"."""
+    return aid[:12]
+
+
 def short(sec):
     return next(f"{sec // u}{c}" for u, c in ((3600, "h"), (60, "m"), (1, "s")) if sec % u == 0)
 
@@ -193,7 +198,7 @@ def lstart(pid):
 
 
 def log(aid, event):
-    event = " ".join(event.split())        # a multi-line paseo error must not break the log format
+    event = " ".join(event.split())        # a multi-line t3 error must not break the log format
     os.makedirs(os.path.join(home(), aid), exist_ok=True)
     with open(gpath(aid, "log"), "a") as f:
         f.write(f"{time.time():.3f} {event}\n")
@@ -207,44 +212,43 @@ def log_lines(aid):
         return []
 
 
-# ------------------------------------------------------------------------------------------- paseo boundary
+# ---------------------------------------------------------------------------------------------- t3 boundary
 
-class PaseoError(Exception):
+class T3Error(Exception):
     def __init__(self, code, message=""):
-        super().__init__(message or code or "paseo failed")
+        super().__init__(message or code or "t3 failed")
         self.code = code
 
 
+# The t3 CLI reports failures as text with exit 1, so this is the one place its wording is read.
+T3_ERRORS = (("is no longer available", "THREAD_GONE"), ("No running T3 Code server", "SERVER_DOWN"))
+
+
 def run_json(argv, name):
-    """One subprocess call whose stdout is JSON. Every failure becomes a PaseoError with an exact code."""
+    """One subprocess call whose stdout is JSON. Every failure becomes a T3Error with an exact code."""
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=CALL_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise PaseoError("TIMEOUT", f"{name} took over {CALL_TIMEOUT}s")
+        raise T3Error("TIMEOUT", f"{name} took over {CALL_TIMEOUT}s")
     except FileNotFoundError:
-        raise PaseoError("NO_PASEO" if name == "paseo" else "PACEMAKER", f"{argv[0]} not on PATH")
+        raise T3Error("NO_T3" if name == "t3" else "PACEMAKER", f"{argv[0]} not on PATH")
     except OSError as e:
-        raise PaseoError("SPAWN", repr(e))
+        raise T3Error("SPAWN", repr(e))
     if p.returncode != 0:
-        raw = (p.stdout + p.stderr).strip()     # paseo puts its error JSON on stderr
-        try:
-            err = json.loads(p.stderr)["error"]
-            raise PaseoError(err.get("code"), err.get("message", raw))
-        except (ValueError, KeyError, TypeError):
-            raise PaseoError("PACEMAKER" if name == "pacemaker" else None, raw[:500])
+        raw = (p.stdout + p.stderr).strip()
+        code = "PACEMAKER" if name == "pacemaker" else next((c for text, c in T3_ERRORS if text in raw), None)
+        raise T3Error(code, raw[:500])
     try:
         return json.loads(p.stdout)
     except ValueError:
-        raise PaseoError("BAD_OUTPUT" if name == "paseo" else "PACEMAKER", p.stdout[:200])
+        raise T3Error("BAD_OUTPUT" if name == "t3" else "PACEMAKER", p.stdout[:200])
 
 
-def paseo(*args):
-    return run_json(["paseo", *args, "--json"], "paseo")
+def t3(*args):
+    return run_json(["t3", *args, "--json"], "t3")
 
 
-Info = collections.namedtuple("Info", "archived pending status updated_at")
-Account = collections.namedtuple("Account", "available windows")
-Window = collections.namedtuple("Window", "summary used reset")
+Info = collections.namedtuple("Info", "archived pending busy updated_at")
 
 
 def parse_iso(x):
@@ -256,38 +260,22 @@ def shaped(fn):
         try:
             return fn(d)
         except (KeyError, TypeError, ValueError, AttributeError) as e:
-            raise PaseoError("BAD_OUTPUT", repr(e))
+            raise T3Error("BAD_OUTPUT", repr(e))
     return wrapper
 
 
 @shaped
-def inspect_shape(d):
-    return Info(archived=bool(d["Archived"]), pending=bool(d["PendingPermissions"]), status=str(d["Status"]),
-                updated_at=parse_iso(d["UpdatedAt"]))
-
-
-@shaped
-def usage_shape(rep):
-    # usedPct and resetsAt are nullable in Paseo's schema; an unavailable/error report has no windows
-    return [Account(available=(e["report"]["status"] == "available"),
-                    windows=[Window(summary=bool(w.get("summary")),
-                                    used=None if w.get("usedPct") is None else float(w["usedPct"]),
-                                    reset=None if w.get("resetsAt") is None else parse_iso(w["resetsAt"]))
-                             for w in e["report"].get("windows", [])])
-            for e in rep]
+def show_shape(d):
+    t = d["thread"]
+    return Info(archived=bool(t["archived"]), pending=t["pendingRequestCount"] > 0,
+                busy=t["activeRunId"] is not None, updated_at=parse_iso(t["updatedAt"]))
 
 
 def send_shape(d):
     return d
 
 
-SHAPE = {"inspect": inspect_shape, "usage": usage_shape, "send": send_shape}
-
-
-def capacity(accounts):
-    blocking = [w for a in accounts for w in a.windows if w.summary and w.used is not None and w.used >= 100]
-    resets = [w.reset for w in blocking if w.reset is not None]
-    return any(a.available for a in accounts) and not blocking, (min(resets) if resets else None)
+SHAPE = {"show": show_shape, "send": send_shape}
 
 
 def pacemaker_watched_ids():
@@ -296,7 +284,7 @@ def pacemaker_watched_ids():
     try:
         return {r["agent"] for r in rows if r["state"] in ("RUNNING", "REMINDER")}
     except (KeyError, TypeError) as e:
-        raise PaseoError("PACEMAKER", repr(e))
+        raise T3Error("PACEMAKER", repr(e))
 
 
 # --------------------------------------------------------------------------------------------- goal files
@@ -373,9 +361,9 @@ def poke():
 
 
 def resolve_agent(arg):
-    aid = arg or os.environ.get("PASEO_AGENT_ID", "").strip()
+    aid = arg or os.environ.get("T3CODE_THREAD_ID", "").strip()
     if not aid:
-        die(2, "no agent — pass --agent ID or run inside a Paseo agent")
+        die(2, "no thread — pass --agent ID or run inside a T3 thread")
     return aid
 
 
@@ -394,16 +382,16 @@ def resolve_goal(arg):
 def fresh_state(g):
     now = time.time()
     return {"token": g["token"], "last_sent": 0.0, "next_steer": now + g["steer_every"], "next_check": now,
-            "awaiting": None, "awaiting_busy": False, "dormant": None, "gone_seen": None, "ended": None}
+            "awaiting": None, "dormant": None, "gone_seen": None, "ended": None}
 
 
 def due_at(s):
-    return s["dormant"]["next_usage_check"] if s["dormant"] else s["next_check"]
+    return s["dormant"]["next_check"] if s["dormant"] else s["next_check"]
 
 
 def retry_at(s, t):
     if s["dormant"]:
-        s["dormant"]["next_usage_check"] = t
+        s["dormant"]["next_check"] = t
     else:
         s["next_check"] = t
 
@@ -422,8 +410,8 @@ class Service:
 
     def call(self, aid, name, args):
         try:
-            out = SHAPE[name](paseo(*args))
-        except PaseoError as e:
+            out = SHAPE[name](t3(*args))
+        except T3Error as e:
             self.streak_error(aid, name, e)
             return e
         self.errors.pop((aid, name), None)
@@ -442,14 +430,14 @@ class Service:
 
     # -- one goal
     def end_gone(self, aid, g, s):
-        s.update(ended="agent gone", dormant=None, awaiting=None)
-        log(aid, f"END {g['token']} agent gone")
+        s.update(ended="thread gone", dormant=None, awaiting=None)
+        log(aid, f"END {g['token']} thread gone")
 
     def tick(self, aid, g, s, waiting):
-        info = self.call(aid, "inspect", ["inspect", aid])
+        info = self.call(aid, "show", ["thread", "show", aid, "--messages", "0"])
         now = time.time()
-        if isinstance(info, PaseoError):
-            if info.code == "AGENT_NOT_FOUND":
+        if isinstance(info, T3Error):
+            if info.code == "THREAD_GONE":
                 if s["gone_seen"] is not None and now - s["gone_seen"] >= g["idle_after"]:
                     return self.end_gone(aid, g, s)
                 if s["gone_seen"] is None:
@@ -459,28 +447,11 @@ class Service:
         s["gone_seen"] = None
         if info.archived:
             return self.end_gone(aid, g, s)
-        if s["dormant"]:
-            rep = self.call(aid, "usage", ["usage", "--agent", aid, "--refresh"])
-            now = time.time()
-            if isinstance(rep, PaseoError):
-                s["dormant"]["next_usage_check"] = now + g["steer_every"]
-                return
-            cap, reset = capacity(rep)
-            if not cap:
-                s["dormant"]["next_usage_check"] = max(now + g["idle_after"],
-                                                       min(now + g["steer_every"], reset if reset else float("inf")))
-                return
-            log(aid, "AUTO-REVIVED")
-            s["dormant"] = None
-            s["awaiting"] = None
-        now = time.time()
-        pending, busy = info.pending, info.status in BUSY
-        idle = not pending and not busy
-        if s["awaiting"] and s.get("awaiting_busy") and now - s["last_sent"] < g["steer_every"]:
-            # It interrupted a busy agent. Paseo then reports the agent idle before Claude has taken the message up
-            # (observed), so neither idleness nor silence means anything yet: wait for its ack, at most one interval.
-            s["next_check"] = s["last_sent"] + g["steer_every"]
+        if s["dormant"]:                              # only an ack or revive wakes it; this pass looks for a gone thread
+            s["dormant"]["next_check"] = now + g["steer_every"]
             return
+        pending, busy = info.pending, info.busy
+        idle = not pending and not busy
         if pending:
             s["next_steer"] = max(s["next_steer"], now + g["steer_every"])   # time waiting on Minh doesn't count
         idle_after = WAITING_IDLE if waiting else g["idle_after"]
@@ -496,18 +467,14 @@ class Service:
             log(aid, f"ACKED {s['awaiting']}")       # acked while this tick was in flight
             s["awaiting"] = None
         if s["awaiting"]:
+            # A message sent to a busy thread runs the moment its turn ends, so the thread is never seen idle
+            # before the message ran: idle and unacknowledged means the agent could not act.
             if busy:                                          # working on the last message: wait, do not stack another
                 s["next_check"] = now + g["idle_after"]
                 return
-            if s.get("awaiting_busy"):
-                # a whole interval passed with no ack for a message that interrupted a busy agent: that proves
-                # nothing about whether it can act, so move on without going dormant
-                log(aid, f"UNACKED {s['awaiting']} interrupted a busy agent")
-                s["awaiting"] = None
-            else:
-                s["dormant"] = {"since": now, "next_usage_check": now + g["steer_every"]}
-                log(aid, f"DORMANT {g['token']} unacked={s['awaiting']}")
-                return
+            s["dormant"] = {"since": now, "next_check": now + g["steer_every"]}
+            log(aid, f"DORMANT {g['token']} unacked={s['awaiting']}")
+            return
         g2, _ = read_goal(aid)
         if g2 is None or g2["token"] != g["token"]:
             s["next_check"] = now                     # cleared or replaced during this tick: send nothing
@@ -515,24 +482,22 @@ class Service:
         kind = "steer" if steer_due else "goal"
         nonce = uuid.uuid4().hex[:12]
         body = steer_text(g) if kind == "steer" else goal_prompt(g, waiting, quiet)
-        prev = (s["awaiting"], s.get("awaiting_busy", False), s["last_sent"], s["next_steer"])
-        s["awaiting"], s["awaiting_busy"], s["last_sent"] = nonce, busy, now
+        prev = (s["awaiting"], s["last_sent"], s["next_steer"])
+        s["awaiting"], s["last_sent"] = nonce, now
         if kind == "steer":
             s["next_steer"] = now + g["steer_every"]
         atomic_write(gpath(aid, "state.json"), json.dumps(s))     # before the send: an early ack is accepted,
-        # Interrupt: the steer becomes a turn of its own, at once. Queuing it into a running Claude turn (Paseo's
-        # "steer" behavior) wedged long turns, and agents may refuse a message that arrives inside tool output.
-        # An interrupt does not kill the running command: Claude Code moves it to the background (probed).
-        r = self.call(aid, "send", ["send", "--no-wait", "--behavior", "interrupt", aid, "--prompt",   # and a crash never resends
+        # An idle thread starts the message at once; a busy one takes it as its next turn, so nothing is cut short.
+        r = self.call(aid, "send", ["thread", "send", aid,                                # and a crash never resends
                                     f"Acknowledge first: irreproachable ack {nonce}\n{body}"])
         now = time.time()
-        if isinstance(r, PaseoError):
+        if isinstance(r, T3Error):
             if r.code in NOT_DELIVERED:
-                s["awaiting"], s["awaiting_busy"], s["last_sent"], s["next_steer"] = prev
+                s["awaiting"], s["last_sent"], s["next_steer"] = prev
             s["next_check"] = now + g["idle_after"]
             return
         log(aid, f"SENT {g['token']} {kind} nonce={nonce} quiet={int(quiet)}")
-        s["next_check"] = now + g["idle_after"]       # also while waiting: notice a pacemaker run ending (v1)
+        s["next_check"] = now + g["idle_after"]       # also while waiting: notice a pacemaker run ending
 
     # -- one pass over every goal
     def file_pass(self):
@@ -580,8 +545,6 @@ class Service:
                         s["next_check"] = now
                     else:
                         log(aid, f"ACKED {ack}")
-                        if s.get("awaiting_busy"):
-                            s["next_check"] = now     # the hold after an interrupt ends with this ack
                     s["awaiting"] = None
                 if json.dumps(s) != before:
                     atomic_write(gpath(aid, "state.json"), json.dumps(s))
@@ -602,7 +565,7 @@ class Service:
                 watched = pacemaker_watched_ids()
                 for aid, _, _, _ in due:
                     self.errors.pop((aid, "pacemaker"), None)
-            except PaseoError as e:
+            except T3Error as e:
                 for aid, gm, g, s in due:
                     try:
                         self.streak_error(aid, "pacemaker", e)
@@ -613,8 +576,8 @@ class Service:
                         continue
                     wake_at = due_at(s) if wake_at is None else min(wake_at, due_at(s))
                 due = []
-        # sequential by decision: each Paseo call is a ~1.45 s-CPU node process on a 4 GB box; worst case another
-        # goal waits CALL_TIMEOUT per hung goal
+        # sequential by decision: each t3 call is a ~0.45 s-CPU node process, and ox-dev is a 4 GB box; worst case
+        # another goal waits CALL_TIMEOUT per hung goal
         for aid, gm, g, s in due:
             try:
                 self.tick(aid, g, s, aid in watched)
@@ -694,12 +657,11 @@ def cmd_new(a):
     idle_after, steer_every = a.idle_after or d["idle_after"], a.steer_every or d["steer_every"]
     aid = resolve_agent(a.agent)
     try:
-        info = paseo("inspect", aid)
-    except PaseoError as e:
+        info = show_shape(t3("thread", "show", aid, "--messages", "0"))
+    except T3Error as e:
         die(2, str(e))
-    if info.get("Archived"):
-        die(2, f"agent {aid[:8]} is archived")
-    aid = info["Id"]
+    if info.archived:
+        die(2, f"thread {aid} is archived")
     if not serve_pid():
         die(1, "the irreproachable service is not running — run irreproachable revive")
     old, bad = read_goal(aid)
@@ -712,7 +674,7 @@ def cmd_new(a):
          "steer_text": a.steer_prompt or d["steer_text"], "created": time.time()}
     atomic_write(gpath(aid, "goal.json"), json.dumps(g))
     poke()
-    print(f"{'replaced goal on' if replacing else 'watching'} {aid[:8]} — goal prompt after "
+    print(f"{'replaced goal on' if replacing else 'watching'} {sid(aid)} — goal prompt after "
           f"{fmt(idle_after)} idle, steer every {fmt(steer_every)}")
 
 
@@ -720,12 +682,12 @@ def cmd_ack(a):
     aid = resolve_agent(a.agent)
     g, bad = read_goal(aid)
     if g is None and not bad:
-        die(1, f"no goal on {aid[:8]}")
+        die(1, f"no goal on {sid(aid)}")
     s, _ = live_state(aid, g) if g else (None, True)
     if s is None:
-        die(1, f"no live goal on {aid[:8]}")
+        die(1, f"no live goal on {sid(aid)}")
     if a.nonce != s.get("awaiting"):
-        die(1, f"{a.nonce} is not the message awaiting acknowledgement on {aid[:8]} "
+        die(1, f"{a.nonce} is not the message awaiting acknowledgement on {sid(aid)} "
                f"(awaiting: {s.get('awaiting') or 'none'})")
     atomic_write(gpath(aid, "ack"), a.nonce)
     log(aid, f"ACK {a.nonce}")
@@ -738,17 +700,17 @@ def cmd_clear(a):
     aid = resolve_goal(a.agent)
     g, bad = read_goal(aid)
     if g is None and not bad:
-        print(f"no goal on {aid[:8]}")
+        print(f"no goal on {sid(aid)}")
         return
     if bad:
-        msg = f"removed faulted goal on {aid[:8]}"
+        msg = f"removed faulted goal on {sid(aid)}"
     else:
         s, _ = live_state(aid, g)
         if s and s.get("ended"):
-            msg = f"removed ended goal on {aid[:8]}"
+            msg = f"removed ended goal on {sid(aid)}"
         else:
             log(aid, f"END {g['token']} cleared")
-            msg = f"cleared goal on {aid[:8]}"
+            msg = f"cleared goal on {sid(aid)}"
     unlink(gpath(aid, "goal.json"))
     unlink(gpath(aid, "muted"))
     if not poke():
@@ -761,7 +723,7 @@ def live_goal(arg):
     g, bad = read_goal(aid)
     s, _ = live_state(aid, g) if g else (None, True)
     if g is None or bad or (s and s.get("ended")):
-        die(1, f"no live goal on {aid[:8]}")
+        die(1, f"no live goal on {sid(aid)}")
     return aid, g
 
 
@@ -773,19 +735,19 @@ def cmd_mute(a):
     log(aid, f"MUTED {g['token']} for={a.duration}")
     if not poke():
         warn("the irreproachable service is not running — the mute takes effect when it starts")
-    print(f"goal prompts muted on {aid[:8]} for {fmt(a.duration)} (steers continue)")
+    print(f"goal prompts muted on {sid(aid)} for {fmt(a.duration)} (steers continue)")
 
 
 def cmd_unmute(a):
     aid, g = live_goal(a.agent)
     if muted_until(aid, g["token"]) <= time.time():
-        print(f"{aid[:8]} was not muted")
+        print(f"{sid(aid)} was not muted")
         return
     unlink(gpath(aid, "muted"))
     log(aid, f"UNMUTED {g['token']}")
     if not poke():
         warn("the irreproachable service is not running — the unmute takes effect when it starts")
-    print(f"goal prompts unmuted on {aid[:8]}")
+    print(f"goal prompts unmuted on {sid(aid)}")
 
 
 def goal_status(aid):
@@ -816,27 +778,27 @@ def cmd_revive(_):
     for aid in goal_dirs():
         label, g = goal_status(aid)
         if label == "faulted-goal":
-            print(f"{aid[:8]} faulted: goal.json does not parse — clear it or run new")
+            print(f"{sid(aid)} faulted: goal.json does not parse — clear it or run new")
         elif label == "faulted-state":
             unlink(gpath(aid, "state.json"))
             os.utime(gpath(aid, "goal.json"))
             log(aid, "REVIVE-REQUESTED reset-state")
-            print(f"{aid[:8]} revived")
+            print(f"{sid(aid)} revived")
         elif label == "faulted":
             os.utime(gpath(aid, "goal.json"))
             log(aid, "REVIVE-REQUESTED")
-            print(f"{aid[:8]} revived")
+            print(f"{sid(aid)} revived")
         elif label == "pending":
-            print(f"{aid[:8]} pending")
+            print(f"{sid(aid)} pending")
         elif label == "ended":
-            print(f"{aid[:8]} ended (agent gone)")
+            print(f"{sid(aid)} ended (thread gone)")
         elif label == "dormant":
             s, _ = live_state(aid, g)
             atomic_write(gpath(aid, "ack"), s["awaiting"])
             log(aid, "REVIVE-REQUESTED")
-            print(f"{aid[:8]} revived")
+            print(f"{sid(aid)} revived")
         else:
-            print(f"{aid[:8]} already watching")
+            print(f"{sid(aid)} already watching")
     poke()
 
 
@@ -861,11 +823,11 @@ def cmd_ls(_):
                 print(f"  last crash: {lines[-1][:150]}")
     else:
         print("service: NOT RUNNING — irreproachable revive")
-    try:
-        titles = {x["id"]: x.get("name") or "-" for x in paseo("ls")}
-    except (PaseoError, KeyError, TypeError):
-        titles = {}
-        warn("paseo unavailable — titles omitted")
+    def title(aid):
+        try:
+            return t3("thread", "show", aid, "--messages", "0")["thread"]["title"] or "-"
+        except (T3Error, KeyError, TypeError):
+            return "-"
     now = time.time()
     for aid in goal_dirs():
         label, g = goal_status(aid)
@@ -878,24 +840,24 @@ def cmd_ls(_):
             elif label == "pending":
                 state = "pending (service has not seen it)"
             elif label == "ended":
-                state = "ENDED agent gone"
+                state = "ENDED thread gone"
             elif label == "dormant":
                 s, _ = live_state(aid, g)
                 hm = lambda t: time.strftime("%H:%M", time.localtime(t))
-                state = f"dormant since {hm(s['dormant']['since'])} (usage check {hm(s['dormant']['next_usage_check'])})"
+                state = f"dormant since {hm(s['dormant']['since'])}"
             else:
                 left = muted_until(aid, g["token"]) - now
                 state = f"watching (muted {fmt(left)})" if left > 0 else "watching"
-        print(f"{aid[:8]}  {state:<26}  {fmt(age):>8}  {titles.get(aid, '-')[:30]:<30}  {text[:60]}")
+        print(f"{sid(aid)}  {state:<26}  {fmt(age):>8}  {title(aid)[:30]:<30}  {text[:60]}")
 
 
 def cmd_help(_):
     d = load_defaults()
-    print(f"""irreproachable -- keep a Paseo agent working toward a goal until the goal is met.
+    print(f"""irreproachable -- keep a T3 Code thread working toward a goal until the goal is met.
 
 The irreproachable service sends the agent two kinds of message:
   goal prompt  the goal again, once the agent has sat idle {short(d["idle_after"])} ({short(WAITING_IDLE)} while one of its pacemaker runs is live)
-  steer        every {short(d["steer_every"])}, interrupting if busy: a progress report and discipline check, with the goal
+  steer        every {short(d["steer_every"])}, as the next turn if busy: a progress report and discipline check, with the goal
 The agent runs `irreproachable clear` when the goal is met.
 
 Usage
@@ -908,13 +870,13 @@ Usage
   irreproachable revive                      restart the service if needed and wake every dormant goal
   irreproachable ls                          every goal and its state
   irreproachable reset-defaults              restore the defaults file
-  irreproachable --selftest [SECTION ...]    check it against real Paseo agents (~30 min)
-Inside a Paseo agent, --agent defaults to $PASEO_AGENT_ID. DUR is 30s, 1m, 2h.
+  irreproachable --selftest [SECTION ...]    check it against real T3 threads (~30 min)
+Inside a T3 thread, --agent defaults to $T3CODE_THREAD_ID. DUR is 30s, 1m, 2h.
 
 Defaults  {defaults_path()}
   Steer text, steer interval and idle time, explained in the file. Edit it to change them for new goals;
   flags on `new` override them for one goal, and a running goal keeps what it started with.
-State     {home()}/<agent-id>/   Docs  minh-qol-utilities/irreproachable/README.md""")
+State     {home()}/<thread-id>/   Docs  minh-qol-utilities/irreproachable/README.md""")
 
 
 def cmd_reset_defaults(_):
@@ -923,58 +885,57 @@ def cmd_reset_defaults(_):
 
 # --------------------------------------------------------------------------------------------- selftest
 
-SECTIONS = ("args", "lifecycle", "steer", "pending", "dormant", "revive", "auto", "restart", "down", "sendfail",
+SECTIONS = ("args", "lifecycle", "steer", "pending", "dormant", "revive", "restart", "down", "sendfail",
             "hang", "cost", "mute", "fault", "gone", "clear", "waiting")
-SLACK = 10   # two paseo calls (~1.2 s each) plus haiku's first-token time, x2
+SLACK = 10   # two t3 calls (~0.9 s each) plus haiku's first-token time, x2
+MODEL = ("--provider", "claudeAgent", "--model", "claude-haiku-4-5")
 
-ACKER = ("Whenever a message starts with `Acknowledge first: irreproachable ack <nonce>`, run that command, then reply "
-         "with one word. Never run any other command.")
 SILENT = "Never run any command. Reply with one word."
-SLEEPER = ("Whenever a message starts with `Acknowledge first: irreproachable ack <nonce>`, run that command, then reply "
-           "with one word. When told SLEEP, run in the foreground with the Bash tool, timeout 60000: "
-           "`python3 -c 'import time; time.sleep(55); print(\"SLEPT\")'`, then reply DONE. Run no other command.")
-SLEEPER_ACKS = ("Whenever a message starts with `Acknowledge first: irreproachable ack <nonce>`, run that command, then "
-                "reply with one word. When told SLEEP, run in the foreground with the Bash tool, timeout 200000: "
-                "`python3 -c 'import time; time.sleep(150); print(\"SLEPT\")'`, then reply DONE. Run no other command.")
 GOAL = ("selftest goal: this goal is never met, so never run irreproachable clear; reply to each message with one "
         "word")
 
 
 def selftest(only):
-    """Behavioural checks against real Paseo agents and a private service; nothing installed is touched."""
+    """Behavioural checks against real T3 threads and a private service; nothing installed is touched."""
     if os.getuid() == 0:
         die(1, "do not run as root — irreproachable is a per-user tool")
-    os.environ.pop("PASEO_AGENT_ID", None)     # the suite runs inside Minh's agent; never govern it
+    os.environ.pop("T3CODE_THREAD_ID", None)   # the suite runs inside Minh's thread; never govern it
     SELF = os.path.abspath(__file__)
-    REAL_PASEO = shutil.which("paseo")
-    if not REAL_PASEO or not shutil.which("pacemaker"):
-        die(1, "paseo and pacemaker must be on PATH (on a Mac run me under /bin/zsh -lic)")
+    REAL_T3 = shutil.which("t3")
+    if not REAL_T3 or not shutil.which("pacemaker"):
+        die(1, "t3 and pacemaker must be on PATH (on a Mac run me under /bin/zsh -lic)")
     T = tempfile.mkdtemp(prefix="irr-selftest-")
     HOMEDIR = os.path.join(T, "home")
     os.makedirs(os.path.join(T, "bin"))
-    os.makedirs(os.path.join(T, "agentbin"))
-    os.symlink(SELF, os.path.join(T, "agentbin", "irreproachable"))
-    with open(os.path.join(T, "bin", "paseo"), "w") as f:
+    with open(os.path.join(T, "bin", "t3"), "w") as f:
         f.write(f"""#!/bin/sh
 T="{T}"
 printf '%s %s\\n' "$(date +%s)" "$(printf '%s' "$*" | tr '\\n' ' ')" >> "$T/calls"
-[ -e "$T/paseo-down" ] && {{ echo '{{"error":{{"code":"DAEMON_UNREACHABLE","message":"selftest"}}}}' >&2; exit 1; }}
-[ -e "$T/paseo-hang" ] && [ "$1" = inspect ] && [ "$2" = "$(cat "$T/paseo-hang")" ] && sleep 60
-[ -e "$T/inspect-delay" ] && [ "$1" = inspect ] && sleep 3
-[ -e "$T/send-fails" ] && [ "$1" = send ] && {{ echo "{{\\"error\\":{{\\"code\\":\\"$(cat "$T/send-fails")\\",\\"message\\":\\"selftest\\"}}}}" >&2; exit 1; }}
-[ -e "$T/crash-on-send" ] && [ "$1" = send ] && {{ rm "$T/crash-on-send"; kill -9 "$PPID"; exit 1; }}
-[ "$1" = usage ] && [ -e "$T/usage" ] && {{ cat "$T/usage"; exit 0; }}
-exec "{REAL_PASEO}" "$@"
+[ -e "$T/t3-down" ] && {{ echo "No running T3 Code server uses $T. Start T3 Code, then retry."; exit 1; }}
+[ -e "$T/t3-hang" ] && [ "$2" = show ] && [ "$3" = "$(cat "$T/t3-hang")" ] && sleep 60
+[ -e "$T/show-delay" ] && [ "$2" = show ] && sleep 3
+[ -e "$T/send-fails" ] && [ "$2" = send ] && {{ cat "$T/send-fails"; exit 1; }}
+[ -e "$T/crash-on-send" ] && [ "$2" = send ] && {{ rm "$T/crash-on-send"; kill -9 "$PPID"; exit 1; }}
+exec "{REAL_T3}" "$@"
 """)
-    os.chmod(os.path.join(T, "bin", "paseo"), 0o755)
+    os.chmod(os.path.join(T, "bin", "t3"), 0o755)
     os.environ["IRREPROACHABLE_HOME"] = HOMEDIR
     os.environ["IRREPROACHABLE_SELFTEST"] = "1"
     os.makedirs(HOMEDIR)
+    # T3 threads take no per-thread env, so an acking agent is told the exact command, with the private home.
+    # A SILENT agent must never ack, but Minh's doctrine tells every agent to run the ack line, which can beat its
+    # prompt; that bare command reaches the real ~/.irreproachable, which holds no goal for a selftest thread, so
+    # it can never touch the goal: exact, not hoped for.
+    ack_cmd = f"IRREPROACHABLE_HOME={HOMEDIR} {sys.executable} {SELF} ack <nonce>"
+    ACKER = (f"Whenever a message starts with `Acknowledge first: irreproachable ack <nonce>`, run exactly "
+             f"`{ack_cmd}` with the Bash tool, then reply with one word. Never run any other command.")
+    SLEEPER_ACKS = (f"Whenever a message starts with `Acknowledge first: irreproachable ack <nonce>`, run exactly "
+                    f"`{ack_cmd}` with the Bash tool, then reply with one word. When told SLEEP, run in the foreground "
+                    f"with the Bash tool, timeout 200000: `python3 -c 'import time; time.sleep(150); print(\"SLEPT\")'`, "
+                    f"then reply DONE. Run no other command.")
     want = lambda name: not only or name in only
-    results, CREATED = [], []
+    results, PROJECTS = [], []
     SERVE = {"p": None}
-    WS = paseo("workspace", "create", "--isolation", "local", "--path", T, "--title", "irr-selftest")["workspaceId"]
-    iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat()
 
     def check(name, ok, detail=""):
         results.append(bool(ok))
@@ -1019,29 +980,39 @@ exec "{REAL_PASEO}" "$@"
             time.sleep(step)
         return bool(pred())
 
-    def agent(title, prompt, mode="bypassPermissions"):
-        # A SILENT agent must never ack, but Minh's doctrine tells every agent to run the ack line, which can beat
-        # its prompt. So its acks go to an empty home of their own and can never reach the goal: exact, not hoped for.
-        home_env = os.path.join(T, "nowhere") if prompt in (SILENT, SLEEPER) else HOMEDIR
-        aid = paseo("run", "--no-wait", "--workspace", WS, "--title", f"irr-selftest-{title}",
-                    "--provider", "claude/haiku", "--mode", mode,
-                    "--env", f"IRREPROACHABLE_HOME={home_env}", "--env", f"PATH={T}/agentbin:{os.environ['PATH']}",
-                    prompt)["agentId"]
-        CREATED.append(aid)
-        return aid
+    def project(name):
+        """A git folder registered as its own T3 project; removing it later removes its threads."""
+        path = os.path.join(T, name)
+        os.makedirs(path)
+        subprocess.run(["git", "init", "-q", path], check=True)
+        subprocess.run(["git", "-C", path, "-c", "user.name=irr", "-c", "user.email=irr@selftest", "commit", "-q",
+                        "--allow-empty", "-m", "init"], check=True)
+        out = subprocess.run(["t3", "project", "add", path], capture_output=True, text=True).stdout
+        pid = re.search(r"Added project (\S+)", out)[1]
+        PROJECTS.append(pid)
+        return pid
+
+    MAIN = {"id": None}
+
+    def agent(title, prompt, own_project=False):
+        pid = project(f"p-{title}") if own_project else MAIN["id"]
+        return t3("thread", "start", pid, prompt, *MODEL, "--title", f"irr-selftest-{title}")["threadId"]
 
     def status(aid):
         try:
-            return paseo("inspect", aid)
-        except PaseoError:
+            return t3("thread", "show", aid, "--messages", "0")["thread"]
+        except T3Error:
             return {}
 
-    def wait_idle(aid, timeout=180):
-        return wait_for(lambda: status(aid).get("Status") == "idle", timeout, 2)
+    def messages(aid, n=12):
+        try:
+            return t3("thread", "show", aid, "--messages", str(n))["messages"]
+        except T3Error:
+            return []
 
-    def drop(aid):
-        subprocess.run(["paseo", "delete", aid], capture_output=True)
-        shutil.rmtree(os.path.join(HOMEDIR, aid), ignore_errors=True)
+    def wait_idle(aid, timeout=180):
+        return wait_for(lambda: status(aid).get("runCount", 0) >= 1 and status(aid).get("activeRunId") is None,
+                        timeout, 2)
 
     def events(aid, prefix):
         return [(t, e) for t, e in log_lines(aid) if e.startswith(prefix)]
@@ -1065,21 +1036,7 @@ exec "{REAL_PASEO}" "$@"
     def new(aid, *flags):
         return run("new", GOAL, "--agent", aid, *flags)
 
-    def report(*windows, status="available"):
-        flag("usage", json.dumps([{"sourceId": "selftest", "fetchedAt": iso(time.time()),
-                                   "report": {"status": status, "windows": list(windows), "details": []}}]))
-
-    def win(used, reset, summary=True):
-        w = {"id": "w", "usedPct": used, "remainingPct": None if used is None else 100 - used,
-             "resetsAt": None if reset is None else iso(reset)}
-        if summary:
-            w["summary"] = True
-        return w
-
-    BLOCKED = lambda: report(win(100, time.time() + 86400))
-
     def make_dormant(aid, extra=("--steer-every", "30s")):
-        BLOCKED()
         new(aid, "--idle-after", "20s", *extra)
         return wait_for(lambda: events(aid, "DORMANT"), 120, 2)
 
@@ -1088,9 +1045,10 @@ exec "{REAL_PASEO}" "$@"
 
     def finish(aid):
         run("clear", "--agent", aid)
-        drop(aid)
+        shutil.rmtree(os.path.join(HOMEDIR, aid), ignore_errors=True)
 
     try:
+        MAIN["id"] = project("main")
         serve_start()
 
         if want("args"):
@@ -1101,10 +1059,13 @@ exec "{REAL_PASEO}" "$@"
             except argparse.ArgumentTypeError:
                 check("dur 0m is refused", True)
             r = run("new", "x")
-            check("new with no agent exits 2", r.returncode == 2 and "no agent" in r.stderr, r.stderr)
+            check("new with no thread exits 2", r.returncode == 2 and "no thread" in r.stderr, r.stderr)
             r = run("new", "x", "--watch-claude-usage")
             check("--watch-claude-usage is rejected by argparse",
                   r.returncode == 2 and "unrecognized arguments: --watch-claude-usage" in r.stderr, r.stderr)
+            r = run("new", "x", "--agent", "mcp:00000000-0000-0000-0000-000000000000")
+            check("new on a thread T3 does not have exits 2 with T3's words",
+                  r.returncode == 2 and "no longer available" in r.stderr, r.stderr)
             p2 = subprocess.Popen([sys.executable, SELF, "serve"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, env={**os.environ, "PATH": f"{T}/bin:{os.environ['PATH']}"},
                                   start_new_session=True)
@@ -1150,22 +1111,23 @@ exec "{REAL_PASEO}" "$@"
             check("new with the service stopped exits 1 naming revive", r.returncode == 1 and "revive" in r.stderr, r.stderr)
             serve_start()
             t0 = time.time()
-            r = new(aid[:8], "--idle-after", "20s", "--steer-every", "1h")
-            check("new with an 8-char prefix creates the dir under the full id",
-                  r.returncode == 0 and os.path.exists(gpath(aid, "goal.json")), r.stdout + r.stderr)
+            r = new(aid, "--idle-after", "20s", "--steer-every", "1h")
+            check("new creates the goal under the thread id", r.returncode == 0 and os.path.exists(gpath(aid, "goal.json")),
+                  r.stdout + r.stderr)
             wait_for(lambda: sent(aid), 20 + SLACK + 10, 1)
             s1 = sent(aid)
             check("the first goal prompt goes out within idle_after + SLACK", s1 and s1[0] - t0 <= 20 + SLACK + 10,
                   [x - t0 for x in s1])
-            sends = [c for _, c in calls() if c.startswith("send ")]
+            sends = [c for _, c in calls() if c.startswith("thread send ")]
             check("the message starts with the ack line and a 12-hex nonce",
-                  sends and re.search(r"--prompt Acknowledge first: irreproachable ack [0-9a-f]{12} ", sends[0]), sends[:1])
+                  sends and re.search(r"^thread send \S+ Acknowledge first: irreproachable ack [0-9a-f]{12} ", sends[0]),
+                  sends[:1])
             check("the agent acked it", wait_for(lambda: events(aid, "ACKED"), 60, 2), log_lines(aid))
             wait_for(lambda: len(sent(aid)) >= 2, 120, 2)
             nonces = [e.split("nonce=")[1].split()[0] for _, e in events(aid, "SENT ")]
             check("a second message with a different nonce", len(nonces) >= 2 and nonces[0] != nonces[1], nonces)
             r = run("ls")
-            check("ls shows the goal watching", re.search(rf"^{aid[:8]}\s+watching", r.stdout, re.M), r.stdout)
+            check("ls shows the goal watching", re.search(rf"^{re.escape(sid(aid))}\s+watching", r.stdout, re.M), r.stdout)
             old = (read_goal(aid)[0] or {}).get("token")
             r = run("new", GOAL, "--agent", aid, "--steer-prompt", "X")
             g = read_goal(aid)[0] or {}
@@ -1174,61 +1136,53 @@ exec "{REAL_PASEO}" "$@"
             finish(aid)
 
         if want("steer"):
-            print("### a steer interrupts a busy agent and lands as its own turn; the running command survives", flush=True)
+            print("### a steer to a busy thread waits for its turn to end, then lands as its own turn", flush=True)
             aid = agent("steer", SLEEPER_ACKS)
             wait_idle(aid)
-            subprocess.run(["paseo", "send", "--no-wait", aid, "--prompt", "SLEEP"], capture_output=True)
-            shell_runs = lambda tl: sum(1 for l in tl.splitlines() if l.startswith("[Shell]") and "time.sleep(150)" in l)
-            started = wait_for(lambda: shell_runs(subprocess.run(["paseo", "logs", aid], capture_output=True,
-                                                                 text=True).stdout) >= 1, 60, 1)
-            check("the agent started its 150 s foreground call", started)
+            t3("thread", "send", aid, "SLEEP")
+            check("the agent started its 150 s foreground call", wait_for(lambda: status(aid).get("activeRunId"), 60, 1))
             t_start = time.time()
             # the steer falls due at +120 s, mid-call; the hold after it is one interval (120 s), which outlasts the
-            # call's last 30 s plus the agent's slow first response (over 40 s observed)
+            # call's last 30 s plus the agent's slow first response
             new(aid, "--idle-after", "20s", "--steer-every", "120s")
             busy_at = {}
 
             def steer_seen():
                 st = [x for x in sent(aid, "steer") if x >= t_start]
                 if st:
-                    busy_at.setdefault("s", status(aid).get("Status"))
+                    busy_at.setdefault("s", status(aid).get("activeRunId"))
                 return bool(st)
             wait_for(steer_seen, 120 + SLACK + 10, 1)
             st = [x for x in sent(aid, "steer") if x >= t_start]
-            check("a steer went out while the agent was busy", st and st[0] < t_start + 150 - 5, (st, busy_at))
-            # Claude Code takes the interrupting message up either at once or once the call ends (both observed);
-            # either way it must arrive and be acted on, which a wedged queued turn never does
+            check("a steer went out while the thread was busy", st and busy_at.get("s"), (st, busy_at))
             check("the agent acted on the steer (acked it), and the goal never went dormant over it",
-                  st and wait_for(lambda: [t for t, _ in events(aid, "ACK ") if t >= st[0]], 120, 1)
-                  and not events(aid, "DORMANT"),
-                  (log_lines(aid)[-4:], subprocess.run(["paseo", "logs", aid], capture_output=True, text=True).stdout[-1500:]))
+                  st and wait_for(lambda: [t for t, _ in events(aid, "ACK ") if t >= st[0]], 150, 1)
+                  and not events(aid, "DORMANT"), log_lines(aid)[-4:])
             wait_idle(aid, 240)
-            tl = subprocess.run(["paseo", "logs", aid], capture_output=True, text=True).stdout
-            check("the interrupted command still finished (SLEPT): it was backgrounded, not killed",
-                  wait_for(lambda: "SLEPT" in subprocess.run(["paseo", "logs", aid], capture_output=True,
-                                                             text=True).stdout, 60, 2), tl[-1500:])
+            ms = [m["text"] for m in messages(aid)]
+            done = next((i for i, m in enumerate(ms) if m.strip().startswith("DONE")), None)
+            steer = next((i for i, m in enumerate(ms) if "[Discuss the below" in m), None)
+            check("the SLEEP turn finished (DONE) before the steer was taken up: nothing was cut short",
+                  done is not None and steer is not None and done < steer, ms[-6:])
             finish(aid)
 
         if want("pending"):
-            print("### a pending permission holds sends and resets the steer cadence", flush=True)
-            perm = os.path.join(T, "perm")
-            aid = agent("pending", f"Run exactly this with Bash: `echo 'irreproachable selftest -- leave this permission "
-                                   f"pending, the test resolves it in 3 minutes' > {perm}`. After that, whenever a "
-                                   f"message starts with `Acknowledge first: irreproachable ack <nonce>`, run that "
-                                   f"command, then reply with one word.", mode="default")
-            check("the agent is waiting on a permission",
-                  wait_for(lambda: bool(status(aid).get("PendingPermissions")), 90, 2))
+            print("### a pending question holds sends and resets the steer cadence", flush=True)
+            aid = agent("pending", 'Call the AskUserQuestion tool now with one question "Pick one?" (header "Pick", '
+                                   'options "A" and "B", multiSelect false). Leave it for the person to answer. After '
+                                   f'it is answered, follow this: {ACKER}')
+            check("the thread is waiting on the question",
+                  wait_for(lambda: status(aid).get("pendingRequestCount", 0) > 0, 90, 2))
             new(aid, "--steer-every", "150s", "--idle-after", "30s")
             time.sleep(180)
-            check("the permission stayed pending for 180 s", bool(status(aid).get("PendingPermissions")),
-                  "someone answered it in the Paseo app — re-run and leave it alone")
-            check("nothing was sent while it was pending", not sent(aid), log_lines(aid))
+            check("the question stayed pending for 180 s", status(aid).get("pendingRequestCount", 0) > 0,
+                  "someone answered it in T3 — re-run and leave it alone")
+            check("nothing was sent while it was pending (a send would have answered it)", not sent(aid), log_lines(aid))
             t_r = time.time()
-            subprocess.run(["paseo", "permit", "allow", aid, "--all"], capture_output=True)
-            subprocess.run(["paseo", "agent", "mode", aid, "bypassPermissions"], capture_output=True)
+            t3("thread", "send", aid, "A")
             wait_for(lambda: sent(aid, "steer"), 240, 5)
             st = sent(aid, "steer")
-            check("the first steer came a full interval after the permission", st and st[0] >= t_r + 150 - 2 * 30 - SLACK,
+            check("the first steer came a full interval after the answer", st and st[0] >= t_r + 150 - 2 * 30 - SLACK,
                   [x - t_r for x in st])
             g = [x for x in sent(aid, "goal") if st and x < st[0]]
             check("no goal prompt within idle_after before that steer", st and all(st[0] - x >= 30 - SLACK for x in g),
@@ -1245,73 +1199,31 @@ exec "{REAL_PASEO}" "$@"
             n = len(sent(aid))
             time.sleep(90)
             check("nothing more was sent for 90 s, goal prompts nor steers", len(sent(aid)) == n, log_lines(aid))
-            check("ls shows it dormant", re.search(rf"^{aid[:8]}\s+dormant since", run("ls").stdout, re.M))
+            check("ls shows it dormant", re.search(rf"^{re.escape(sid(aid))}\s+dormant since", run("ls").stdout, re.M))
 
         if want("revive"):
             print("### revive", flush=True)
             aid = dormant_aid
             r = run("revive")
-            check("revive prints revived", f"{aid[:8]} revived" in r.stdout, r.stdout + r.stderr)
+            check("revive prints revived", f"{sid(aid)} revived" in r.stdout, r.stdout + r.stderr)
             check("REVIVED logged", wait_for(lambda: events(aid, "REVIVED"), 10, 0.5), log_lines(aid))
             check("exactly one message within SLACK", wait_for(lambda: len(sent(aid)) == 2, SLACK, 0.5), log_lines(aid))
             r = run("revive")
-            check("a second revive prints already watching", f"{aid[:8]} already watching" in r.stdout, r.stdout)
+            check("a second revive prints already watching", f"{sid(aid)} already watching" in r.stdout, r.stdout)
             starts = len(events(aid, "START "))
             serve_stop()
             with open(gpath(aid, "state.json"), "w") as f:
                 f.write("{")
             serve_start()
             check("ls shows a corrupt state.json as FAULTED",
-                  wait_for(lambda: re.search(rf"^{aid[:8]}\s+FAULTED", run("ls").stdout, re.M), 10, 1))
+                  wait_for(lambda: re.search(rf"^{re.escape(sid(aid))}\s+FAULTED", run("ls").stdout, re.M), 10, 1))
             r = run("revive")
             check("revive resets it and the goal starts again",
-                  f"{aid[:8]} revived" in r.stdout and wait_for(lambda: len(events(aid, "START ")) > starts, 15, 0.5),
+                  f"{sid(aid)} revived" in r.stdout and wait_for(lambda: len(events(aid, "START ")) > starts, 15, 0.5),
                   (r.stdout, log_lines(aid)[-4:]))
-            unflag("usage")
             finish(aid)
         elif dormant_aid:
-            unflag("usage")
             finish(dormant_aid)
-
-        if want("auto"):
-            print("### auto-revive from paseo usage", flush=True)
-            aid = agent("auto", SILENT)
-            wait_idle(aid)
-            make_dormant(aid)
-            report(win(100, time.time() - 10))
-            c0 = len([1 for _, c in calls() if c.startswith("usage")])
-            n_auto0 = len(events(aid, "AUTO-REVIVED"))
-            time.sleep(60)
-            n = len([1 for _, c in calls() if c.startswith("usage")]) - c0
-            check("a past reset still at 100 % re-checks no faster than idle_after", n <= 60 // 20 + 1, n)
-            check("and the goal stays dormant, never auto-revived",
-                  bool(state(aid).get("dormant")) and len(events(aid, "AUTO-REVIVED")) == n_auto0, log_lines(aid)[-4:])
-            before = (state(aid).get("dormant") or {}).get("next_usage_check")
-            k = len([1 for _, c in calls() if c.startswith("usage")])
-            wait_for(lambda: len([1 for _, c in calls() if c.startswith("usage")]) > k, 40, 0.5)
-            wait_for(lambda: (state(aid).get("dormant") or {}).get("next_usage_check") != before, 10, 0.2)
-            t0 = (state(aid).get("dormant") or {}).get("next_usage_check") or time.time()
-            report(win(100, t0 + 25))
-            k = len([1 for _, c in calls() if c.startswith("usage")])
-            wait_for(lambda: len([1 for _, c in calls() if c.startswith("usage")]) > k, 40, 0.5)
-            wait_for(lambda: (state(aid).get("dormant") or {}).get("next_usage_check") != t0, 10, 0.2)
-            nxt = (state(aid).get("dormant") or {}).get("next_usage_check")
-            check("the next usage check is scheduled at the window's reset", nxt and abs(nxt - (t0 + 25)) <= 2,
-                  (t0, nxt))
-            report(win(100, None, summary=False))
-            tw = time.time()
-            ok = wait_for(lambda: events(aid, "AUTO-REVIVED"), 25 + SLACK, 0.5)
-            check("a 100 % per-model window does not block: AUTO-REVIVED", ok, log_lines(aid)[-4:])
-            check("and one message follows", wait_for(lambda: len(sent(aid)) >= 2, 25 + SLACK - (time.time() - tw) + 5, 0.5))
-            BLOCKED()
-            wait_for(lambda: state(aid).get("dormant"), 60, 1)
-            report(win(20, time.time() + 3600), win(None, None, summary=False))
-            n_auto = len(events(aid, "AUTO-REVIVED"))
-            ok = wait_for(lambda: len(events(aid, "AUTO-REVIVED")) > n_auto, 30 + SLACK, 0.5)
-            check("a report with null usedPct/resetsAt still auto-revives",
-                  ok and not events(aid, "ERROR usage BAD_OUTPUT"), log_lines(aid)[-5:])
-            unflag("usage")
-            finish(aid)
 
         if want("restart"):
             print("### a crash between the state write and the send does not resend", flush=True)
@@ -1321,46 +1233,50 @@ exec "{REAL_PASEO}" "$@"
             wait_for(lambda: events(aid, "ACKED"), 90, 1)
             flag("crash-on-send")
             died = wait_for(lambda: SERVE["p"].poll() is not None, 90, 0.5)
-            t_c = time.time()
             check("the private serve died at the send", died)
             serve_start()
             n = len(sent(aid))
             time.sleep(20 - SLACK)
             check("nothing was resent right after the restart", len(sent(aid)) == n, log_lines(aid)[-4:])
             check("no second START", len(events(aid, "START ")) == 1, events(aid, "START "))
-            ok = wait_for(lambda: events(aid, "DORMANT") and events(aid, "AUTO-REVIVED"), 20 + 30 + 3 * SLACK, 1)
-            check("the undelivered nonce goes dormant, then auto-revives (real usage available)", ok, log_lines(aid)[-6:])
+            check("the undelivered nonce goes dormant", wait_for(lambda: events(aid, "DORMANT"), 20 + 30 + 3 * SLACK, 1),
+                  log_lines(aid)[-6:])
+            run("revive")
+            check("revive brings it back and the agent acks the next message",
+                  wait_for(lambda: events(aid, "REVIVED") and [t for t, _ in events(aid, "ACKED")
+                                                                if t > events(aid, "REVIVED")[-1][0]], 90, 1),
+                  log_lines(aid)[-6:])
             finish(aid)
 
         if want("down"):
-            print("### a Paseo outage is retried, logged once, never ends the goal", flush=True)
+            print("### a T3 outage is retried, logged once, never ends the goal", flush=True)
             aid = agent("down", ACKER)
             wait_idle(aid)
             new(aid, "--idle-after", "20s")
             wait_for(lambda: events(aid, "ACKED"), 90, 1)
-            flag("paseo-down")
+            flag("t3-down")
             time.sleep(60)
-            errs = events(aid, "ERROR inspect DAEMON_UNREACHABLE")
+            errs = events(aid, "ERROR show SERVER_DOWN")
             check("exactly one ERROR line for the outage", len(errs) == 1, errs)
             check("the goal did not end", not events(aid, "END "), log_lines(aid)[-4:])
-            unflag("paseo-down")
+            unflag("t3-down")
             n = len(sent(aid))
             check("after the outage a message goes out", wait_for(lambda: len(sent(aid)) > n, 20 + SLACK, 1))
             finish(aid)
 
         if want("sendfail"):
-            print("### a send that never reached Paseo restores the schedule", flush=True)
+            print("### a send that never reached T3 restores the schedule", flush=True)
             aid = agent("sendfail", ACKER)
             wait_idle(aid)
             new(aid, "--idle-after", "20s", "--steer-every", "30s")
             wait_for(lambda: events(aid, "ACKED"), 90, 1)
             k0 = len(calls())
-            flag("send-fails", "DAEMON_UNREACHABLE")
+            flag("send-fails", "No running T3 Code server uses this home. Start T3 Code, then retry.")
             end, checked, bad = time.time() + 60, 0, []
             while time.time() < end:
                 cs = calls()
                 for i in range(k0, len(cs) - 1):
-                    if cs[i][1].startswith("send ") and "[Discuss the below" in cs[i][1]:
+                    if cs[i][1].startswith("thread send ") and "[Discuss the below" in cs[i][1]:
                         s = state(aid)
                         checked += 1
                         if s.get("awaiting") is not None or s.get("next_steer", 0) > time.time():
@@ -1369,22 +1285,22 @@ exec "{REAL_PASEO}" "$@"
                 time.sleep(1)
             check("after each failed steer, awaiting is null and the steer is still due", checked and not bad,
                   (checked, bad[:2]))
-            check("exactly one ERROR send DAEMON_UNREACHABLE", len(events(aid, "ERROR send DAEMON_UNREACHABLE")) == 1,
+            check("exactly one ERROR send SERVER_DOWN", len(events(aid, "ERROR send SERVER_DOWN")) == 1,
                   events(aid, "ERROR send"))
             unflag("send-fails")
             n = len(sent(aid))
             check("after removal a message goes out", wait_for(lambda: len(sent(aid)) > n, 20 + SLACK, 1))
             wait_for(lambda: events(aid, "ACKED") and not state(aid).get("awaiting"), 60, 1)
             k = len(calls())
-            flag("send-fails", "SEND_FAILED")
-            wait_for(lambda: any(c.startswith("send ") for _, c in calls()[k:]), 90, 1)
+            flag("send-fails", "something went wrong after the message reached T3")
+            wait_for(lambda: any(c.startswith("thread send ") for _, c in calls()[k:]), 90, 1)
             time.sleep(2)
-            check("a SEND_FAILED (delivery unknown) keeps awaiting", state(aid).get("awaiting") is not None, state(aid))
+            check("a failure of unknown delivery keeps awaiting", state(aid).get("awaiting") is not None, state(aid))
             unflag("send-fails")
             finish(aid)
 
         if want("hang"):
-            print("### one hung paseo call does not stall other goals", flush=True)
+            print("### one hung t3 call does not stall other goals", flush=True)
             a, b = agent("hang-a", ACKER), agent("hang-b", ACKER)
             wait_idle(a)
             wait_idle(b)
@@ -1392,22 +1308,22 @@ exec "{REAL_PASEO}" "$@"
             serve_start(timeout=5)
             new(a, "--idle-after", "20s")
             new(b, "--idle-after", "20s")
-            flag("paseo-hang", a)
+            flag("t3-hang", a)
             t0 = time.time()
             time.sleep(120)
             sb = [x for x in sent(b) if x >= t0]
             gaps = [y - x for x, y in zip(sb, sb[1:])]
             check("B keeps getting messages with every gap <= 45 s", len(sb) >= 3 and all(g <= 20 + 5 + 2 * SLACK for g in gaps),
                   (len(sb), [round(g) for g in gaps]))
-            check("A logs one ERROR inspect TIMEOUT", len(events(a, "ERROR inspect TIMEOUT")) == 1, events(a, "ERROR"))
-            unflag("paseo-hang")
+            check("A logs one ERROR show TIMEOUT", len(events(a, "ERROR show TIMEOUT")) == 1, events(a, "ERROR"))
+            unflag("t3-hang")
             serve_stop()
             serve_start()
             finish(a)
             finish(b)
 
         if want("cost"):
-            print("### Paseo is called only for goals that are due", flush=True)
+            print("### T3 is called only for goals that are due", flush=True)
             a, b = agent("cost-a", ACKER), agent("cost-b", ACKER)
             wait_idle(a)
             wait_idle(b)
@@ -1415,10 +1331,11 @@ exec "{REAL_PASEO}" "$@"
             new(b, "--idle-after", "2m")
             t0 = time.time()
             time.sleep(240)
-            ib = [t for t, c in calls() if t >= t0 and c.startswith(f"inspect {b}")]
-            check("B is inspected about twice per its own period, not on every pass", len(ib) <= 2 * 240 // 120 + 2, len(ib))
+            ib = [t for t, c in calls() if t >= t0 and c.startswith(f"thread show {b}")]
+            check("B is read about twice per its own period, not on every pass", len(ib) <= 2 * 240 // 120 + 2, len(ib))
             acks = [t for t, _ in events(b, "ACKED") if t >= t0]
-            check("an ACK causes no inspect", not any(0 <= i - k <= 3 for k in acks for i in ib), (acks, ib))
+            # call times are whole seconds and ack times are not, so a read in the ack's own second can come out negative
+            check("an ACK causes no read", not any(-1 <= i - k <= 3 for k in acks for i in ib), (acks, ib))
             finish(a)
             finish(b)
 
@@ -1455,7 +1372,7 @@ exec "{REAL_PASEO}" "$@"
             with open(gpath(bad, "goal.json"), "w") as f:
                 f.write("{")
             poke()
-            check("ls shows it FAULTED", wait_for(lambda: re.search(r"^fault-te\s+FAULTED", run("ls").stdout, re.M), 10, 0.5))
+            check("ls shows it FAULTED", wait_for(lambda: re.search(r"^fault-test\s+FAULTED", run("ls").stdout, re.M), 10, 0.5))
             for _ in range(5):
                 poke()
                 time.sleep(1)
@@ -1466,7 +1383,7 @@ exec "{REAL_PASEO}" "$@"
             serve_start()
             time.sleep(2)
             check("after a restart it is still FAULTED, with no new FAULT line",
-                  re.search(r"^fault-te\s+FAULTED", run("ls").stdout, re.M) and len(events(bad, "FAULT ")) == 1)
+                  re.search(r"^fault-test\s+FAULTED", run("ls").stdout, re.M) and len(events(bad, "FAULT ")) == 1)
             atomic_write(gpath(bad, "goal.json"), json.dumps({"token": "f" * 32, "goal": "g", "idle_after": 20,
                                                               "steer_every": 1800, "steer_text": "s",
                                                               "created": time.time()}))
@@ -1477,35 +1394,33 @@ exec "{REAL_PASEO}" "$@"
             wait_for(lambda: events(bad, "END "), 60, 1)
             r1, r2 = run("revive"), run("revive")
             check("two revives give the same answer",
-                  r1.stdout == r2.stdout and f"{aid[:8]} already watching" in r1.stdout
-                  and "fault-te ended (agent gone)" in r1.stdout, (r1.stdout, r2.stdout))
+                  r1.stdout == r2.stdout and f"{sid(aid)} already watching" in r1.stdout
+                  and "fault-test ended (thread gone)" in r1.stdout, (r1.stdout, r2.stdout))
             shutil.rmtree(os.path.join(HOMEDIR, bad), ignore_errors=True)
             finish(aid)
 
         if want("gone"):
-            print("### a goal ends when its agent is gone, dormant or not", flush=True)
-            aid = agent("gone-a", ACKER)
+            print("### a goal ends when its thread is gone, dormant or not", flush=True)
+            aid = agent("gone-a", ACKER, own_project=True)
             wait_idle(aid)
             new(aid, "--idle-after", "20s")
             wait_for(lambda: sent(aid), 60, 1)
-            subprocess.run(["paseo", "delete", aid], capture_output=True)
-            t_d = time.time()
-            ok = wait_for(lambda: events(aid, "END "), 2 * 20 + SLACK, 1)
-            nf = events(aid, "ERROR inspect AGENT_NOT_FOUND")
+            subprocess.run(["t3", "project", "remove", PROJECTS[-1], "--force"], capture_output=True)
+            ok = wait_for(lambda: events(aid, "END "), 2 * 20 + 3 * SLACK, 1)
+            nf = events(aid, "ERROR show THREAD_GONE")
             end = events(aid, "END ")
-            check("END agent gone, only after two inspections idle_after apart",
+            check("END thread gone, only after two reads idle_after apart",
                   ok and nf and end[0][0] - nf[0][0] >= 20 - 1, (nf, end))
-            check("ls shows ENDED agent gone", re.search(rf"^{aid[:8]}\s+ENDED agent gone", run("ls").stdout, re.M))
+            check("ls shows ENDED thread gone", re.search(rf"^{re.escape(sid(aid))}\s+ENDED thread gone", run("ls").stdout, re.M))
             r = run("clear", "--agent", aid)
             check("clear removes an ended goal and logs no second END",
                   "removed ended goal" in r.stdout and len(events(aid, "END ")) == 1, r.stdout)
-            b = agent("gone-b", SILENT)
+            b = agent("gone-b", SILENT, own_project=True)
             wait_idle(b)
             make_dormant(b)
-            subprocess.run(["paseo", "delete", b], capture_output=True)
-            check("a dormant goal ends too when its agent is gone",
-                  wait_for(lambda: events(b, "END "), 30 + 20 + 2 * SLACK, 1), log_lines(b)[-4:])
-            unflag("usage")
+            subprocess.run(["t3", "project", "remove", PROJECTS[-1], "--force"], capture_output=True)
+            check("a dormant goal ends too when its thread is gone",
+                  wait_for(lambda: events(b, "END "), 30 + 20 + 3 * SLACK, 1), log_lines(b)[-4:])
             run("clear", "--agent", b)
 
         if want("clear"):
@@ -1513,15 +1428,15 @@ exec "{REAL_PASEO}" "$@"
             aid = agent("clear", ACKER)
             wait_idle(aid)
             time.sleep(20)
-            flag("inspect-delay")
+            flag("show-delay")
             k = len(calls())
             new(aid, "--idle-after", "20s")
-            wait_for(lambda: any(c.startswith(f"inspect {aid}") for _, c in calls()[k:]), 30, 0.1)
+            wait_for(lambda: any(c.startswith(f"thread show {aid}") for _, c in calls()[k:]), 30, 0.1)
             run("clear", "--agent", aid)
             t_c = time.time()
             time.sleep(10)
             check("no message after the END cleared line", not [x for x in sent(aid) if x >= t_c - 0.5], log_lines(aid))
-            unflag("inspect-delay")
+            unflag("show-delay")
             new(aid, "--idle-after", "20s")
             tok = (read_goal(aid)[0] or {}).get("token")
             new(aid, "--idle-after", "20s")
@@ -1537,7 +1452,7 @@ exec "{REAL_PASEO}" "$@"
             slug = f"irr-selftest-wait-{os.getpid()}"
             rep = subprocess.Popen(["pacemaker", "--slug", slug, "--every", "300", "--", "sleep", "900"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                                   env={**os.environ, "PASEO_AGENT_ID": aid})
+                                   env={**os.environ, "T3CODE_THREAD_ID": aid})
             run_dir = os.path.expanduser(f"~/.pacemaker/{slug}")
             try:
                 wait_for(lambda: os.path.exists(os.path.join(run_dir, "reporter")), 15, 0.5)
@@ -1560,15 +1475,8 @@ exec "{REAL_PASEO}" "$@"
             finish(aid)
     finally:
         serve_stop()
-        for aid in CREATED:
-            subprocess.run(["paseo", "delete", aid], capture_output=True)
-        subprocess.run(["paseo", "workspace", "archive", WS], capture_output=True)
-        try:                                    # archiving leaves the project registered; delete it too
-            for pr in paseo("project", "ls"):
-                if os.path.realpath(pr.get("path", "")) == os.path.realpath(T):
-                    subprocess.run(["paseo", "project", "delete", pr["projectId"]], capture_output=True)
-        except (PaseoError, KeyError, TypeError) as e:
-            check("the selftest's Paseo project was deleted", False, e)
+        for pid in PROJECTS:                    # removing a project removes its threads
+            subprocess.run(["t3", "project", "remove", pid, "--force"], capture_output=True)
         leftover = serve_pid()
         check("no private serve is left running", leftover is None, leftover)
         shutil.rmtree(T, ignore_errors=True)
@@ -1580,24 +1488,24 @@ exec "{REAL_PASEO}" "$@"
 def main():
     ap = argparse.ArgumentParser(prog="irreproachable", description=__doc__.split("\n")[0])
     ap.add_argument("--selftest", nargs="*", choices=SECTIONS, metavar="SECTION",
-                    help=f"run the behavioural checks against real Paseo agents; optionally only {', '.join(SECTIONS)}")
+                    help=f"run the behavioural checks against real T3 threads; optionally only {', '.join(SECTIONS)}")
     sub = ap.add_subparsers(dest="cmd")
-    p = sub.add_parser("new", help="give an agent a goal")
+    p = sub.add_parser("new", help="give a thread a goal")
     p.add_argument("goal")
     p.add_argument("--idle-after", type=dur, help="idle time before the goal prompt (default: the defaults file)")
-    p.add_argument("--steer-every", type=dur, help="steer cadence; interrupts if busy")
+    p.add_argument("--steer-every", type=dur, help="steer cadence; a busy thread takes it as its next turn")
     p.add_argument("--steer-prompt", help="steer text for this goal; {goal} is replaced by the goal")
-    p.add_argument("--agent", help="agent id (default: $PASEO_AGENT_ID)")
+    p.add_argument("--agent", help="thread id (default: $T3CODE_THREAD_ID)")
     p = sub.add_parser("ack", help="acknowledge the message awaiting acknowledgement")
     p.add_argument("nonce")
-    p.add_argument("--agent", help="agent id (default: $PASEO_AGENT_ID)")
+    p.add_argument("--agent", help="thread id (default: $T3CODE_THREAD_ID)")
     p = sub.add_parser("clear", help="end an agent's goal")
-    p.add_argument("--agent", help="agent id or prefix (default: $PASEO_AGENT_ID)")
+    p.add_argument("--agent", help="thread id or prefix (default: $T3CODE_THREAD_ID)")
     p = sub.add_parser("mute", help="hold goal prompts (not steers) for a while")
     p.add_argument("duration", nargs="?", type=dur, default=MUTE_MAX, help="at most and by default 1h")
-    p.add_argument("--agent", help="agent id or prefix (default: $PASEO_AGENT_ID)")
+    p.add_argument("--agent", help="thread id or prefix (default: $T3CODE_THREAD_ID)")
     p = sub.add_parser("unmute", help="end a mute early")
-    p.add_argument("--agent", help="agent id or prefix (default: $PASEO_AGENT_ID)")
+    p.add_argument("--agent", help="thread id or prefix (default: $T3CODE_THREAD_ID)")
     sub.add_parser("revive", help="restart the service if needed and wake every dormant goal")
     sub.add_parser("ls", help="the service and every goal with its state")
     sub.add_parser("serve", help="run the service (launchd / systemd run this)")
