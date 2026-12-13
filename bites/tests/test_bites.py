@@ -1,5 +1,4 @@
 import base64
-import http.server
 import io
 import json
 import os
@@ -9,7 +8,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -919,7 +917,7 @@ def test_a_color_only_one_mode_shows_fails_the_build(home):
     assert [name for name in LOST if f"{beat_id(name)}: something drawn" not in stderr] == []
 
 
-# ---------------------------------------------------------------- any screen, touch, and what the build shows
+# ---------------------------------------------------------------- any screen, and what the build shows
 
 @pytest.mark.parametrize("size, portrait", [((1280, 800), False), ((900, 900), False), ((1700, 600), False), ((450, 800), True), ((393, 660), True), ((768, 1024), True)])
 def test_the_page_fills_any_window_and_text_keeps_its_size_against_the_short_side(home, browse, size, portrait):
@@ -1007,51 +1005,20 @@ def test_two_versions_that_do_not_fit_together_fail(home, find, replace, expect)
     assert expect in refused(home)
 
 
-def swipe(page, dx, dy, ms=100, at="figcaption.on"):
-    return page.evaluate("""([dx, dy, ms, at]) => { const n = document.querySelector(at), r = n.getBoundingClientRect(), x = r.x + 20, y = r.y + 9;
-        const fire = (type, x, y, live) => { const e = new Event(type, { bubbles: true }), t = [{ clientX: x, clientY: y, target: n }];
-          for (const [k, value] of Object.entries({ touches: live ? t : [], changedTouches: t, timeStamp: live ? 0 : ms })) Object.defineProperty(e, k, { value }); n.dispatchEvent(e); };
-        fire('touchstart', x, y, true); fire('touchend', x + dx, y + dy, false); return location.hash; }""", [dx, dy, ms, at])
-
-
-def test_swipes_turn_the_page_and_taps_presses_selections_and_dragged_things_do_not(home, browse):
+def test_the_app_alone_has_the_link_button_and_it_asks_the_app_to_copy(home, browse):
     example(home, "softmax")
-    page = browse("softmax", size=(450, 800))
-    a, b, c = (f"#{x}" for x in BEATS["softmax"])
-    assert swipe(page, -90, 5) == b and swipe(page, 5, -90) == c
-    assert swipe(page, 90, 0) == b and swipe(page, 0, 90) == a
-    assert swipe(page, -20, 0) == a and swipe(page, -90, 0, ms=900) == a
-    page.evaluate("getSelection().selectAllChildren(document.querySelector('figcaption.on'))")
-    assert swipe(page, -90, 0) == a
-    page.evaluate("getSelection().removeAllRanges(); document.querySelector('svg.stage').style.touchAction = 'none'")
-    assert swipe(page, -90, 0, at="svg.stage rect") == a
-
-
-def test_touch_screens_have_no_arrows_and_every_screen_has_the_link_button(home, browse):
-    example(home, "softmax")
+    assert browse("softmax").locator(".bite-link").count() == 0
     for size in ((1280, 800), (450, 800)):
-        page = browse("softmax", size=size)
-        assert page.is_visible(".bite-link") and page.is_visible(".bite-prev")
+        page = browse("softmax", size=size, app={})
         link, moon = page.evaluate("['.bite-link', '.bite-moon'].map(n => document.querySelector(n).getBoundingClientRect().x)")
-        assert link < moon
-    rules = page.evaluate("[...document.styleSheets].flatMap(s => [...s.cssRules]).filter(r => r.media?.mediaText === '(pointer: coarse)').map(r => r.cssText).join()")
-    assert ".bite-prev, .bite-next" in rules and "none" in rules
-
-
-def test_the_link_button_copies_the_address_without_the_mode(home, browse):
-    example(home, "softmax")
-    page = browse("softmax", mode=None)
-    page.goto(page.url.split("#")[0] + "?mode=dark#softmax/normalize")
-    page.wait_for_function("bite.ready")
-    page.evaluate("navigator.clipboard.writeText = async s => { window.copied = s; }")
+        assert page.is_visible(".bite-prev") and link < moon
     page.click(".bite-link")
-    page.wait_for_selector(".bite-toast")
-    assert page.evaluate("copied").endswith("/softmax.bite/index.html#softmax/normalize")
+    assert ["copy", {}] in page.evaluate("posted")
 
 
 def test_the_beat_count_is_whole_in_a_narrow_window_with_a_mouse(home, browse):
     built_page(home, html("<p>a</p>").replace('"C"', '"A concept with a name that is longer than the bar"'))
-    page = browse(size=(450, 800))
+    page = browse(size=(450, 800), app={})
     count, title, link = page.evaluate("['.bite-title :last-child', '.bite-title', '.bite-link'].map(n => { const b = document.querySelector(n).getBoundingClientRect(); return [b.left, b.right]; })")
     assert page.inner_text(".bite-title :last-child") == "1/1" and count[0] < count[1] <= title[1] <= link[0]
 
@@ -1062,7 +1029,7 @@ def test_the_app_alone_has_ask_and_ping_and_the_link_is_an_icon(home, browse):
     assert web.locator(".bite-ask, .bite-ping").count() == 0
     ask, ping, title = app.evaluate("['.bite-ask', '.bite-ping', '.bite-title'].map(n => document.querySelector(n).getBoundingClientRect().x)")
     assert ask < ping < title and app.is_visible(".bite-ask") and app.is_visible(".bite-ping")
-    assert web.inner_text(".bite-link") == "" and web.locator(".bite-link svg").count() == 1
+    assert app.inner_text(".bite-link") == "" and app.locator(".bite-link svg").count() == 1
 
 
 def ask_at(page, x, y, text=None):
@@ -1248,298 +1215,6 @@ def test_a_named_mode_is_shown_whatever_the_hour(home):
     for mode, seen in SEEN.items():
         bites(home, "build", "sigmoid", "--mode", mode)
         assert Image.open(home / "sigmoid.bite/.build/grid.png").getpixel((20, 100)) == seen["bg"]
-
-
-# ---------------------------------------------------------------- the public site, on a stand-in for Vercel
-
-class Site:
-    """A stand-in for the Vercel project: the CLI of tests/vercel_stand_in.py, and a web server that serves its latest
-    deploy `late` seconds after it is made, with /api/ping as runtime/api/ping.js does it."""
-
-    def __init__(self, root: Path):
-        self.root, self.late, self.pings = root, 0, []
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-
-    def live(self) -> Path | None:
-        deploys = sorted((self.root / "deploys").glob("*"), key=lambda d: int(d.name)) if (self.root / "deploys").exists() else []
-        ready = [d for d in deploys if time.time() - float((d / ".deployed").read_text()) >= self.late]
-        return ready[-1] if ready else None
-
-    def handler(site):
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def answer(self, code, body=b"", kind="application/json"):
-                self.send_response(code)
-                self.send_header("Content-Type", kind)
-                self.end_headers()
-                self.wfile.write(body)
-
-            def mine(self):
-                return self.headers.get("authorization") == f"Bearer {json.loads((site.root / 'env.json').read_text())['BITES_KEY']}"
-
-            def do_GET(self):
-                path, _, query = self.path.partition("?")
-                if path == "/api/ping":
-                    if not self.mine():
-                        return self.answer(401)
-                    slugs = [v for k, v in (p.split("=") for p in query.split("&") if p) if k == "slug"]
-                    return self.answer(200, json.dumps([p for p in site.pings if not slugs or p["pathname"].split("/")[1] in slugs]).encode())
-                path = path.lstrip("/") + ("index.html" if path.endswith("/") else "")
-                file = site.live() and site.live() / path
-                if not file or not file.is_file():
-                    return self.answer(404)
-                self.answer(200, file.read_bytes(), {"js": "text/javascript", "css": "text/css", "json": "application/json"}.get(path.rsplit(".")[-1], "text/html"))
-
-            def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-                for slug in dict.fromkeys(q["slug"] for q in body["questions"]):
-                    site.pings.append({"pathname": f"pings/{slug}/{len(site.pings)}.json", "device": body["device"], "time": time.time(),
-                                       "questions": [q for q in body["questions"] if q["slug"] == slug]})
-                self.answer(200, json.dumps({"sent": len(body["questions"])}).encode())
-
-            def do_DELETE(self):
-                if not self.mine():
-                    return self.answer(401)
-                gone = json.loads(self.rfile.read(int(self.headers["content-length"])))["pathnames"]
-                site.pings[:] = [p for p in site.pings if p["pathname"] not in gone]
-                self.answer(200, b"{}")
-
-            def log_message(self, *args):
-                pass
-        return Handler
-
-    def files(self) -> dict[str, int]:
-        """Every file of the live site, and its size."""
-        return {str(f.relative_to(self.live())): f.stat().st_size for f in self.live().rglob("*") if f.is_file()}
-
-
-@pytest.fixture
-def host(tmp_path, home):
-    """The CLI with the site on a stand-in Vercel project. host.mac(name) is the CLI of another Mac: its own site folder."""
-    site = Site(tmp_path / "vercel")
-    site.root.mkdir()
-
-    def mac(folder):
-        def run(*args):
-            env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "BITES_SITE": str(tmp_path / folder),
-                   "BITES_VERCEL": f"{sys.executable} {Path(__file__).parent / 'vercel_stand_in.py'}", "FAKE_VERCEL_ROOT": str(site.root), "FAKE_VERCEL_URL": site.url}
-            return subprocess.run([CLI, *args], capture_output=True, text=True, env=env, timeout=60)  # a local host is live soon
-        return run
-
-    run = mac("site")
-    run.mac, run.site, run.url, run.folder = mac, site, site.url, tmp_path / "site"
-    yield run
-    site.server.shutdown()
-
-
-def tab(browse, url):
-    page = browse.browser.new_page(viewport={"width": 1280, "height": 800})
-    page.goto(url)
-    page.wait_for_function("bite.ready")
-    return page
-
-
-def test_publish_prints_live_links_and_updates_what_is_published(home, host, browse):
-    for name in ("softmax", "sigmoid"):
-        example(home, name)
-    r = host("publish", "softmax", "sigmoid")
-    assert r.stdout.split() == [f"{host.url}/softmax/", f"{host.url}/sigmoid/"], r.stderr
-    page = tab(browse, f"{host.url}/softmax/#softmax/normalize")
-    page.evaluate("window.old = true")
-    change(home / "softmax.bite", "Softmax divides each bar", "Softmax splits each bar")
-    build(home, "softmax")
-    assert host("publish", "sigmoid").stdout.split() == [f"{host.url}/sigmoid/"]
-    page.wait_for_function("!window.old && window.bite && bite.ready", timeout=30000)  # the open page reloads by itself
-    assert "Softmax splits" in page.inner_text("figcaption.on") and page.url.endswith("#softmax/normalize")
-    assert host("link", "softmax#softmax/scores").stdout.strip() == f"{host.url}/softmax/#softmax/scores"
-    assert "no beat" in host("link", "softmax#x/y").stderr
-    assert host.mac("other-mac")("link", "softmax").stdout.strip() == f"{host.url}/softmax/"  # a Mac that never published
-
-
-def test_the_first_publish_makes_the_project_and_every_mac_publishes_beside_the_others(home, host):
-    for name in ("softmax", "sigmoid"):
-        example(home, name)
-    assert host("publish", "softmax").returncode == 0
-    env = json.loads((host.site.root / "env.json").read_text())
-    assert env["BITES_URL"] == host.url and len(env["BITES_KEY"]) > 30 and env["BLOB_READ_WRITE_TOKEN"]
-    assert not {".env.local", ".gitignore"} & set(host.site.files()) and "api/ping.js" in host.site.files()
-    r = host.mac("other-mac")("publish", "sigmoid")  # starts from the live site, so softmax stays
-    assert r.stdout.split() == [f"{host.url}/sigmoid/"], r.stderr
-    assert {"softmax/index.html", "sigmoid/index.html"} <= set(host.site.files())
-
-
-def test_publish_unpublish_and_snapshot_return_once_the_host_shows_it(home, host):
-    example(home, "softmax")
-    host.site.late = 4
-    def status(url):
-        return subprocess.run(["curl", "-so", "/dev/null", "-w", "%{http_code}", url], capture_output=True, text=True).stdout
-    assert [status(u) for u in host("publish", "softmax").stdout.split()] == ["200"]
-    assert [status(u) for u in host("snapshot", "trip", "softmax").stdout.split()] == ["200"]
-    assert host("unpublish", "softmax", "trip").returncode == 0
-    assert [status(f"{host.url}/{p}/") for p in ("softmax", "snapshots/trip")] == ["404", "404"]
-
-
-def test_published_pages_share_one_library(home, host):
-    for name in ("softmax", "sigmoid"):
-        example(home, name)
-    host("publish", "softmax", "sigmoid")
-    sizes = host.site.files()
-    assert sizes["softmax/index.html"] < 200_000 and len([f for f in sizes if f.startswith("lib/vendor") and f.endswith(".js")]) == 1
-
-
-def test_the_sidebar_lists_newest_first_searches_loosely_and_opens_a_bite(home, host, browse):
-    for name in ("softmax", "sigmoid", "descent"):
-        example(home, name)
-    os.utime(home / "sigmoid.bite/bite.html", (2e9, 2e9))
-    host("publish", "softmax", "sigmoid", "descent")
-    page = tab(browse, f"{host.url}/softmax/")
-    assert page.is_hidden(".bite-site")
-    lists = []
-    page.on("request", lambda r: "bites.json" in r.url and lists.append(r.url))
-    page.click(".bite-burger")
-    page.wait_for_selector(".bite-site nav button")
-    assert "sigmoid" in page.inner_text(".bite-site nav button >> nth=0").lower() and page.locator(".bite-site nav button").count() == 3
-    page.type(".bite-site input", "gradeint")  # a typo
-    page.wait_for_function("document.querySelectorAll('.bite-site nav button').length === 1")
-    assert len(lists) < 3  # one for the open list, and the page asks every 10 s if it is still current
-    page.keyboard.press("ArrowRight")
-    assert page.url.endswith("#softmax/scores")  # keys in the search field do not turn the page
-    page.click(".bite-site nav button")
-    page.wait_for_url("**/descent/**")
-
-
-def test_unpublish_takes_bites_and_snapshots_off(home, host):
-    for name in ("softmax", "sigmoid"):
-        example(home, name)
-    host("publish", "softmax", "sigmoid")
-    host("snapshot", "pack", "softmax")
-    assert host("unpublish", "softmax").returncode == 0
-    served = lambda path: subprocess.run(["curl", "-fsS", f"{host.url}/{path}"], capture_output=True).returncode == 0
-    assert not served("softmax/") and served("sigmoid/") and served("snapshots/pack.html")
-    assert host("unpublish").returncode != 0 and "not published" in host("unpublish", "nope").stderr
-    assert host("unpublish", "--all").returncode == 0
-    assert not served("sigmoid/") and not served("snapshots/pack.html") and not served("snapshots/pack/")
-    assert "not published" in host("link", "sigmoid").stderr
-
-
-def test_a_snapshot_link_downloads_one_file_that_works_offline(home, host, browse, tmp_path):
-    for name in ("softmax", "descent"):
-        example(home, name)
-    r = host("snapshot", "pack", "softmax", "descent")
-    assert r.stdout.strip() == f"{host.url}/snapshots/pack/", r.stderr
-    page = browse.browser.new_page()
-    with page.expect_download() as got:
-        page.goto(r.stdout.strip())
-    assert got.value.suggested_filename == "pack.html"
-    file = tmp_path / "pack.html"
-    got.value.save_as(file)
-    page = browse.browser.new_page(viewport={"width": 450, "height": 800})
-    page.route("http*://**/*", lambda route: route.abort())
-    page.goto(file.as_uri())
-    page.wait_for_function("bite.ready")
-    assert "raw scores" in page.inner_text("figcaption.on")
-    page.click(".bite-burger")
-    page.click(".bite-site nav button >> text=Gradient")
-    page.wait_for_function("window.bite && bite.ready && document.querySelector('canvas')")
-    assert page.evaluate("bite.error") is None
-
-
-def test_no_name_can_take_the_sites_own_folders(home, host):
-    example(home, "softmax")
-    shutil.copytree(home / "softmax.bite", home / "lib.bite")
-    assert "own files" in host("publish", "lib").stderr
-    host("publish", "softmax")
-    host("snapshot", "lib", "softmax")
-    assert host("unpublish", "lib").returncode == 0
-    files = list(host.site.files())
-    assert [f for f in files if f.startswith("lib/vendor.")] and "softmax/index.html" in files and not [f for f in files if f.startswith("snapshots/")]
-
-
-def test_a_failed_deploy_changes_nothing_and_the_next_publish_works(home, host):
-    for name in ("softmax", "sigmoid"):
-        example(home, name)
-    host("publish", "softmax")
-    (host.site.root / "fail").touch()
-    assert "vercel deploy" in host("publish", "sigmoid").stderr and "sigmoid/index.html" not in host.site.files()
-    (host.site.root / "fail").unlink()
-    assert host("publish", "sigmoid").stdout.split() == [f"{host.url}/sigmoid/"]
-    assert {"softmax/index.html", "sigmoid/index.html"} <= set(host.site.files())
-
-
-def test_questions_on_the_site_stay_in_the_browser_and_ping_hands_them_to_the_agent(home, host, browse):
-    for name in ("softmax", "sigmoid"):
-        example(home, name)
-    host("publish", "softmax", "sigmoid")
-    page = tab(browse, f"{host.url}/softmax/")
-    page.click(".bite-ask")
-    ask_at(page, 500, 300, "why four?")
-    page.goto(f"{host.url}/sigmoid/")
-    page.wait_for_function("bite.ready")
-    assert page.locator(".bite-q").count() == 0  # questions are per bite
-    page.click(".bite-ask")
-    ask_at(page, 500, 300, "why this curve?")
-    page.goto(f"{host.url}/softmax/")
-    page.wait_for_function("bite.ready")
-    assert page.locator(".bite-q.on").count() == 1  # the browser keeps them
-    change(home / "softmax.bite", "Softmax divides each bar", "Softmax splits each bar")
-    build(home, "softmax")
-    host("publish")  # the first question was asked on the page before this
-    page.click(".bite-ping")
-    page.wait_for_selector(".bite-toast:has-text('Sent 2 questions')")
-    assert page.locator(".bite-q").count() == 0 and page.evaluate("localStorage.getItem('bites-questions-1')") == "{}"
-    assert [p["pathname"].split("/")[1] for p in host.site.pings] == ["softmax", "sigmoid"]
-    listen = host("listen", "softmax")
-    device = page.evaluate("localStorage.getItem('bites-device')")
-    assert f"1 question about bite://softmax, sent from a browser on the site (device {device}" in listen.stdout
-    assert 'why four?' in listen.stdout and "asked on an older version of the page" in listen.stdout
-    assert [p["pathname"].split("/")[1] for p in host.site.pings] == ["sigmoid"]  # taken, once
-    assert "why this curve?" in host("listen").stdout and host.site.pings == []
-
-
-def test_listen_keeps_waiting_when_the_site_does_not_answer(home, host):
-    bite = example(home, "softmax")
-    host("publish", "softmax")
-    host.site.server.shutdown()
-    host.site.server.server_close()
-    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "BITES_SITE": str(host.folder),
-           "BITES_VERCEL": f"{sys.executable} {Path(__file__).parent / 'vercel_stand_in.py'}", "FAKE_VERCEL_ROOT": str(host.site.root), "FAKE_VERCEL_URL": host.url}
-    listen = subprocess.Popen([CLI, "listen", "softmax"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
-    time.sleep(3)
-    (bite / "ping.json").write_text(json.dumps({"questions": [{"id": "k", "beat": "softmax/scores", "x": 0.1, "y": 0.1, "target": "svg", "text": "still here?"}]}))
-    out, err = listen.communicate(timeout=20)
-    assert "still here?" in out and "the site did not answer" in err
-
-
-def test_listen_stops_when_the_site_refuses_the_key(home, host):
-    example(home, "softmax")
-    host("publish", "softmax")
-    env = json.loads((host.site.root / "env.json").read_text())
-    (host.site.root / "env.json").write_text(json.dumps({**env, "BITES_KEY": "another"}))  # the deployed key is not this Mac's
-    r = host("listen", "softmax")
-    assert r.returncode != 0 and "refused this Mac: 401" in r.stderr
-
-
-def test_a_snapshot_has_no_questions(home, host, browse, tmp_path):
-    example(home, "softmax")
-    page = browse.browser.new_page()
-    with page.expect_download() as got:
-        page.goto(host("snapshot", "pack", "softmax").stdout.strip())
-    got.value.save_as(tmp_path / "pack.html")
-    page = browse.browser.new_page()
-    page.goto((tmp_path / "pack.html").as_uri())
-    page.wait_for_function("bite.ready")
-    assert page.locator(".bite-ask, .bite-ping").count() == 0
-
-
-def test_publish_refuses_what_is_not_built_or_built_by_another_version(home, host):
-    copy(home, "softmax")
-    assert "is not built" in host("publish", "softmax").stderr
-    build(home, "softmax")
-    index = home / "softmax.bite/index.html"
-    index.write_text(index.read_text().replace("Math.random.seed", "Math.random.sead", 1))
-    assert "another version" in host("publish", "softmax").stderr
-    assert "nothing is published" in host("publish").stderr
 
 
 # ---------------------------------------------------------------- Bites.app, built from this checkout, isolated home

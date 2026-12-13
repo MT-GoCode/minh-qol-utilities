@@ -9,8 +9,7 @@
   const bite = window.bite = { ready: false, error: null, beats: [] };
   // Bites.app sets this before the page runs. It keeps files for the page: the reader's questions and keys.
   const app = window.biteApp;
-  // Where questions live, set once at start: the app's files beside the bite, or, on the published site, this browser.
-  // A snapshot or a page opened as a file has none, and no questions.
+  // Where questions live, set once at start: the app's files beside the bite. A page opened as a file has none.
   let asker = null;
   const appAsker = () => ({
     load: async () => (await app.post('store', { name: 'questions' })) ?? [],
@@ -268,13 +267,7 @@
     btn(nav, 'bite-replay', 'Replay the beat', '↻', () => go(cur));
     nav.append(right);
     btn(right, 'bite-keys-open', 'Keys', icon('keys'), () => toggle(keysPanel));
-    if (app || navigator.clipboard) {
-      btn(right, 'bite-link', 'Copy the link to this beat', icon('link'), async () => {
-        if (app) return app.post('copy');  // the app copies a bite:// link
-        await navigator.clipboard.writeText(location.origin + location.pathname + location.hash);
-        bite.toast('Link copied');
-      });
-    }
+    if (app) btn(right, 'bite-link', 'Copy the link to this beat', icon('link'), () => app.post('copy'));  // a bite:// link
     btn(right, 'bite-moon', 'Day or night', '☾', switchMode);
     if (asker) {
       askButton = btn(left, 'bite-ask', 'Ask a question: then click on the picture', '?', () => setAsking(!asking));
@@ -518,22 +511,6 @@
     if (c) { e.preventDefault(); c.run(); }
   }
 
-  // A quick drag of one finger turns the page. A long press still selects text, and an element that handles
-  // its own drags (touch-action none, as OrbitControls sets it) keeps them.
-  let touch = null;
-  const ownDrag = n => n.closest('input, select, textarea, .bite-jump, .bite-site') ||
-    (function up(e) { return e && (getComputedStyle(e).touchAction === 'none' || up(e.parentElement)); })(n);
-  function onTouchStart(e) {
-    const t = e.touches[0];
-    touch = e.touches.length === 1 && !ownDrag(e.target) ? { x: t.clientX, y: t.clientY, time: e.timeStamp } : null;
-  }
-  function onTouchEnd(e) {
-    if (!touch || !getSelection().isCollapsed || e.timeStamp - touch.time > 600) return;  // a long press starts a selection at about 500 ms
-    const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
-    const move = Math.abs(dx) > Math.abs(dy) ? dx : dy;
-    if (Math.abs(move) > 40) go(cur + (move < 0 ? 1 : -1));  // 40 px: well past the few pixels a tap moves
-  }
-
   // auto-render skips SVG text and leaves unbalanced math as plain text, so any delimiter left is a defect.
   function checkMath(root) {
     const prose = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -558,7 +535,7 @@
     fit();
     clearTimeout(settle);
     settle = setTimeout(() => {
-      if (`${innerWidth} ${innerHeight}` !== loaded && document.activeElement.type !== 'search') reload({});
+      if (`${innerWidth} ${innerHeight}` !== loaded) reload({});
     }, 250);  // after the last of a window drag's events
   }
 
@@ -594,7 +571,7 @@
     const ids = bite.beats.map(b => b.id);
     const dup = ids.find((id, k) => ids.indexOf(id) !== k);
     if (dup) fail(`two beats share the link name "${dup}"`);
-    asker = app ? appAsker() : window.biteQuestions ?? null;
+    asker = app ? appAsker() : null;
     COMMANDS = commands();
     if (app) ({ page: custom, menu } = await app.post('keys', { op: 'get' }));
     else custom = JSON.parse(localStorage.getItem('bites-keys') ?? '{}');
@@ -608,8 +585,6 @@
       capture(e);
     }, true);
     document.addEventListener('keydown', onKey);
-    document.addEventListener('touchstart', onTouchStart, { passive: true });
-    document.addEventListener('touchend', onTouchEnd, { passive: true });
     document.querySelectorAll('.bite-captions').forEach(box => box.addEventListener('click', () => {
       if (getSelection().isCollapsed) go(cur + 1);
     }));

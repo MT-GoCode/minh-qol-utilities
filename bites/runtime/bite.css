@@ -84,7 +84,6 @@ pre.code span { font-weight: inherit !important; font-style: inherit !important;
 :root.portrait .bite-side { position: static; }
 :root.portrait .bite-side.right { margin-left: auto; }
 :root.portrait .bite-title { min-width: 0; }
-@media (pointer: coarse) { .bite-prev, .bite-next { display: none; } }
 
 .bite-panel {
   display: none; position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 5;
