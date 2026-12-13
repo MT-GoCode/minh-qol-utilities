@@ -348,6 +348,15 @@ def test_a_failed_caption_build_keeps_an_edit_made_to_bite_html_meanwhile(home):
     assert (bite / "bite.html").read_text() == agent
 
 
+def test_a_beat_name_with_a_greater_than_sign_builds_and_its_caption_is_edited(home):
+    bite = write(home, '<section data-concept="C"><svg class="stage" viewBox="0 0 640 400"></svg>'
+                       '<figcaption data-beat="x > 0">positive</figcaption><figcaption data-beat="y">b</figcaption></section>')
+    build(home)
+    code, said = caption(home, 0, "positive", "above zero")
+    assert code == 0, said
+    assert '<figcaption data-beat="x > 0">above zero</figcaption>' in (bite / "bite.html").read_text()
+
+
 def test_two_caption_edits_at_once_both_survive(home):
     bite = write(home, EDITED)
     build(home)
@@ -690,15 +699,23 @@ def test_copy_of_display_math_gives_double_dollars(home, browse):
     assert plain.startswith("$$x^2 + y^2$$") and plain.strip().endswith("after.")
 
 
-def test_copy_of_everything_leaves_out_hidden_captions_and_keeps_line_breaks(home, browse):
-    built_page(home, captions("First $x$ beat.", "Hidden $y$ beat.", beats="AB"))
-    plain = browse().evaluate("""() => {
+def test_copy_of_everything_leaves_out_other_concepts_and_hidden_captions(home, browse):
+    built_page(home, '<section data-concept="One"><svg class="stage" viewBox="0 0 640 400"></svg><figcaption data-beat="A">First $x$ beat.</figcaption>'
+                     '<figcaption data-beat="B">Hidden $y$ beat.</figcaption></section>'
+                     '<section data-concept="Two"><svg class="stage" viewBox="0 0 640 400"><text x="20" y="40">STAGELABEL</text></svg>'
+                     '<figcaption data-beat="C">Other $z$ concept.</figcaption></section>')
+    page = browse()
+    page.keyboard.press("End")  # every concept seen, so every one has a caption marked on
+    page.keyboard.press("Home")
+    plain, rich = page.evaluate("""() => {
         getSelection().selectAllChildren(document.body);
         const dt = new DataTransfer();
         document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
-        return dt.getData('text/plain');
+        return [dt.getData('text/plain'), dt.getData('text/html')];
     }""")
-    assert "First $x$ beat." in plain and "Hidden" not in plain and "\n" in plain
+    assert "First $x$ beat." in plain and "\n" in plain and "First $x$ beat." in rich
+    for gone in ("Hidden", "Other", "STAGELABEL"):
+        assert gone not in plain and gone not in rich, gone
 
 
 def test_the_caption_editor_of_a_long_landscape_caption_stays_in_the_window_and_esc_restores_the_columns(home, browse):

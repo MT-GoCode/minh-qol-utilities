@@ -21,7 +21,7 @@ TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 META = re.compile(r"""<meta\b[^>]*\bname=["']?tags\b[^>]*>""")
 FOR = re.compile(r"""\bdata-for=["']?(\w*)["']?""")
 CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
-CAPTION = re.compile(r"(<figcaption\b[^>]*)>(.*?)</figcaption>", re.S)
+CAPTION = re.compile(r"""(<figcaption\b(?:[^>"']|"[^"]*"|'[^']*')*)>(.*?)</figcaption>""", re.S)  # a ">" in a quoted value is not the tag's end
 # Where a "<figcaption" is text, not a caption.
 NOT_MARKUP = re.compile(r"<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->", re.S)
 # A compiled block is good until its text, the colors, this package or a locked dependency changes.

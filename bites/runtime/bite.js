@@ -134,16 +134,19 @@
     // innerText needs the copy laid out: it keeps line breaks and leaves out hidden text (other beats' captions).
     copied.style.cssText = 'position: fixed; left: -99999px; top: 0';
     document.body.append(copied);
+    // Out of its place the copy loses the rules that hide other concepts and other beats' captions.
+    copied.querySelectorAll('section:not(.on), figcaption:not(.on)').forEach(n => n.remove());
     e.clipboardData.setData('text/plain', copied.innerText);
     e.clipboardData.setData('text/html', copied.innerHTML);
     copied.remove();
     e.preventDefault();
   });
 
+  // A toast stays as long as it takes to read: 60 ms a character (about 200 words a minute), at least 1.5 s.
   bite.toast = msg => {
     const t = el('div', 'bite-toast', msg);
     document.body.append(t);
-    setTimeout(() => t.remove(), 1500);
+    setTimeout(() => t.remove(), Math.max(1500, msg.length * 60));
   };
 
   const concepts = [];
@@ -244,7 +247,7 @@
 
   // The build opens the page at the sizes it vouches for.
   const checking = query.has('check');
-  function checkFit(b, c) {
+  function checkFit(c) {
     for (const pre of c.section.querySelectorAll('pre.code')) {
       if (pre.scrollHeight > pre.clientHeight || pre.scrollWidth > pre.clientWidth) fail(`a code block in "${c.name}" is too big for the stage`);
     }
@@ -263,7 +266,7 @@
       buildTimeline(c);
     }
     if (bite.beats[cur] !== b) c.section.scrollTop = 0;
-    if (checking) checkFit(b, c);
+    if (checking) checkFit(c);
     const next = bite.beats[i + 1];
     const start = c.tl.labels[b.name];
     const end = next && next.concept === c ? c.tl.labels[next.name] - GAP / 2 : c.tl.duration();
@@ -667,6 +670,7 @@
     document.addEventListener('keydown', onKey);
     if (app) document.addEventListener('dblclick', e => {
       const f = e.target.closest('figcaption.on[data-src]');
+      if (asking || e.metaKey) return;  // two clicks that ask
       if (!f || f.querySelector('textarea')) return;
       getSelection().removeAllRanges();
       editCaption(f);

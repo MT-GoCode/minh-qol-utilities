@@ -62,10 +62,10 @@ def cmd_caption(args) -> None:
         (bite / "bite.html").write_text(mine)
         try:
             build(bite)
-        except BaseException:  # a failed build, a crash or Ctrl-C: the page and its source stay one pair
+        except BaseException as e:  # a failed build, a crash or Ctrl-C: the page and its source stay one pair
             # An agent's edit made during the build is not under the lock, and is kept.
             if (bite / "bite.html").read_text() != mine:
-                sys.exit("bites: bite.html changed during the build, so the caption edit was not undone. Check the caption")
+                sys.exit(f"bites: bite.html changed during the build, so the caption edit was not undone. Check the caption. The build failed: {e}")
             (bite / "bite.html").write_text(src)
             raise
     print(f"built bite://{bite.stem}")
