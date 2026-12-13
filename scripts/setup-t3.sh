@@ -78,15 +78,20 @@ PY
     label="$NAME desktop app"
     link="$(t3 pair --label "$label" | sed -n 's/^App link: //p')"
     [ -n "$link" ] || bad "t3 pair printed no app link"
+    # A link sent during a cold start is dropped, so the app gets it once its window's renderer runs.
+    open -a "$APP" || bad "could not start $APP (over ssh, run this script with rac exec)"
+    for _ in $(seq 60); do pgrep -f "$(basename "$APP" .app) Helper (Renderer)" >/dev/null && break; sleep 0.5; done
     open "$link" || bad "could not open the app link (over ssh, run this script with rac exec)"
+    # T3 asks a person to confirm a backend before it spends the one-time token.
+    printf '  T3 Code asks "Add the backend at http://127.0.0.1:...?" — click Add (waiting 2 min)\n'
     paired=0
-    for _ in $(seq 60); do                   # 30 s for the app to start and redeem the one-time token
+    for _ in $(seq 240); do
       t3 auth pairing list | grep -qF "($label)" || { paired=1; break; }
       sleep 0.5
     done
     if [ "$paired" = 0 ]; then
       python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.pop("localEnvironmentEnabled"); json.dump(d, open(p, "w"), indent=2)' "$DS"
-      bad "the desktop app did not take the pairing link within 30 s; re-run this script"
+      bad "the desktop app was not paired within 2 min (Add was not clicked); re-run this script"
     fi
     ok "desktop app is a client of the service, paired"
   fi
