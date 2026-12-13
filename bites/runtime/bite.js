@@ -3,6 +3,8 @@
   const scenes = new Map();
   const slug = s => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const fail = msg => { throw new Error(`bite: ${msg}`); };
+  // Every element the runtime makes for its own controls (the bar, panels, marks, editors, toasts) has the class
+  // bite-ui, which copy leaves out.
   const el = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
   const root = document.documentElement;
 
@@ -33,7 +35,7 @@
   const showError = msg => {
     if (bite.error) return;
     bite.error = String(msg);
-    document.body.prepend(el('div', 'bite-error', bite.error));
+    document.body.prepend(el('div', 'bite-error bite-ui', bite.error));
   };
   window.addEventListener('error', e => showError(e.message));
 
@@ -126,7 +128,6 @@
     if (math(range.endContainer)) range.setEndAfter(math(range.endContainer));
     const copied = el('div');
     copied.append(range.cloneContents());
-    if (!copied.querySelector('.katex')) return;
     copied.querySelectorAll('.katex-display, .katex').forEach(k => {
       const tex = k.querySelector('annotation').textContent;
       k.replaceWith(k.classList.contains('katex-display') ? `$$${tex}$$` : `$${tex}$`);
@@ -136,8 +137,8 @@
     document.body.append(copied);
     // Only what the reader sees is copied. Laid out off screen, the copy keeps the rules that hide other beats' captions,
     // the panels and the other mode's figures, but not those on body > section, so other concepts go by their mark.
-    copied.querySelectorAll('section:not(.on), nav.bite-bar, .bite-q').forEach(n => n.remove());
-    [...copied.querySelectorAll('*')].filter(n => !n.checkVisibility({ visibilityProperty: true })).forEach(n => n.remove());
+    copied.querySelectorAll('section:not(.on), .bite-ui').forEach(n => n.remove());
+    [...copied.querySelectorAll('*')].filter(n => !n.checkVisibility({ visibilityProperty: true, opacityProperty: true })).forEach(n => n.remove());
     copied.querySelectorAll('[data-source]').forEach(n => { n.removeAttribute('data-source'); n.removeAttribute('data-src'); });
     e.clipboardData.setData('text/plain', copied.innerText);
     e.clipboardData.setData('text/html', copied.innerHTML);
@@ -147,7 +148,7 @@
 
   // A toast stays as long as it takes to read: 60 ms a character (about 200 words a minute), at least 1.5 s.
   bite.toast = msg => {
-    const t = el('div', 'bite-toast', msg);
+    const t = el('div', 'bite-toast bite-ui', msg);
     document.body.append(t);
     setTimeout(() => t.remove(), Math.max(1500, msg.length * 60));
   };
@@ -304,7 +305,7 @@
   const icon = name => `<svg viewBox="0 0 24 24">${ICON[name]}</svg>`;
 
   function makeBar() {
-    const nav = el('nav', 'bite-bar'), left = el('div', 'bite-side left'), right = el('div', 'bite-side right');
+    const nav = el('nav', 'bite-bar bite-ui'), left = el('div', 'bite-side left'), right = el('div', 'bite-side right');
     const btn = (parent, cls, label, face, on) => {
       const b = el('button', cls);
       b.innerHTML = face;
@@ -327,7 +328,7 @@
       btn(left, 'bite-send', 'Send the questions to the agent', icon('send'), () => send().catch(e => bite.toast(e.message)));
     }
     document.body.append(nav);
-    jump = el('div', 'bite-jump bite-panel');
+    jump = el('div', 'bite-jump bite-panel bite-ui');
     concepts.forEach(c => {
       jump.append(el('div', 'bite-panel-head', c.name));
       bite.beats.filter(b => b.concept === c).forEach(b => {
@@ -336,7 +337,7 @@
         jump.append(item);
       });
     });
-    keysPanel = el('div', 'bite-keys bite-panel');
+    keysPanel = el('div', 'bite-keys bite-panel bite-ui');
     document.body.append(jump, keysPanel);
   }
   // One panel at a time.
@@ -458,7 +459,7 @@
   }
 
   function mark(q, waiting) {
-    const m = el('div', `bite-q${waiting ? ' sent' : ''}`, '?');
+    const m = el('div', `bite-q bite-ui${waiting ? ' sent' : ''}`, '?');
     if (waiting) m.title = `Sent: ${q.text}`;
     else {
       const x = el('button', 'bite-q-x', '×');
@@ -492,7 +493,7 @@
 
   function edit(q, fresh) {
     closeEditor();
-    const box = el('div', 'bite-q-edit'), text = el('textarea'), row = el('div', 'bite-q-row');
+    const box = el('div', 'bite-q-edit bite-ui'), text = el('textarea'), row = el('div', 'bite-q-row');
     const no = el('button', 'bite-q-no', fresh ? 'Cancel' : 'Delete'), ok = el('button', 'bite-q-ok', 'Submit');
     text.value = q.text;
     text.placeholder = 'Your question';
@@ -514,7 +515,7 @@
     editor = { q, fresh, box };
     draw();
     if (portrait) {
-      const back = el('div', 'bite-q-back');
+      const back = el('div', 'bite-q-back bite-ui');
       back.addEventListener('click', closeEditor);
       box.classList.add('modal');
       document.body.append(back, box);
@@ -569,7 +570,7 @@
   // A caption's source, as in bite.html, in a text box. Cmd-Enter shows the new text at once and asks the app to write
   // bite.html and build, which reloads the tab. Esc, or a failed build, puts the caption back.
   function editCaption(f) {
-    const was = f.dataset.source, shown = f.innerHTML, look = [f.className, f.getAttribute('style')], text = el('textarea', 'bite-cap-edit');
+    const was = f.dataset.source, shown = f.innerHTML, look = [f.className, f.getAttribute('style')], text = el('textarea', 'bite-cap-edit bite-ui');
     const restore = () => {
       closeCaption = null;
       f.innerHTML = shown;
@@ -586,19 +587,24 @@
     text.addEventListener('keydown', async e => {
       if (e.key === 'Escape') restore();
       if (e.key !== 'Enter' || !e.metaKey) return;
+      saving = true;
       try {
         f.innerHTML = text.value;
         renderMathInElement(f, MATH);
         await app.post('caption', { n: Number(f.dataset.src), was, text: text.value });
       } catch (err) {
-        f.replaceChildren(text);  // the typed text stays, to fix and save again
-        text.focus();
+        if (closeCaption === restore) {  // still on this beat: the typed text stays, to fix and save again
+          f.replaceChildren(text);
+          text.focus();
+        }
         bite.toast(err.message);
+      } finally {
+        saving = false;
       }
     });
     closeCaption = restore;
   }
-  let closeCaption = null;  // an open caption editor closes when the beat changes
+  let closeCaption = null, saving = false;  // an open caption editor closes when the beat changes. One save at a time
 
   function onKey(e) {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
@@ -677,7 +683,7 @@
     document.addEventListener('keydown', onKey);
     if (app) document.addEventListener('dblclick', e => {
       const f = e.target.closest('figcaption.on[data-src]');
-      if (asking || e.metaKey || !f || f.querySelector('textarea')) return;  // a double-click that asks pins, and edits nothing
+      if (asking || e.metaKey || saving || !f || f.querySelector('textarea')) return;  // a double-click that asks pins, and edits nothing
       getSelection().removeAllRanges();
       editCaption(f);
     });

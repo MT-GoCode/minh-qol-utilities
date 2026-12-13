@@ -699,6 +699,11 @@ def test_a_double_click_in_the_app_edits_the_caption_source_and_esc_puts_it_back
     page.click(".bite-next")  # a new beat closes the editor
     page.click(".bite-prev")
     assert page.locator("figcaption textarea").count() == 0
+    page.evaluate("() => { window.biteApp.post = () => new Promise(() => {}); }")  # a build that is still running
+    page.dblclick("section.on figcaption.on")
+    page.keyboard.press("Meta+Enter")
+    page.dblclick("section.on figcaption.on")
+    assert page.locator("figcaption textarea").count() == 0  # one save at a time
 
 
 def test_copy_of_display_math_gives_double_dollars(home, browse):
@@ -731,6 +736,37 @@ def test_copy_of_everything_leaves_out_other_concepts_and_hidden_captions(home, 
     assert re.search(r"Seen stage\n+First \$x\$ beat\.", plain) and "First <span>$x$</span> beat." in rich  # one line per block
     for gone in ("Hidden", "Other", "STAGELABEL", "Two", "data-source", "1/3"):  # other concepts and beats, the source, the bar
         assert gone not in plain and gone not in rich, gone
+
+
+COPY_ALL = """() => {
+    getSelection().selectAllChildren(document.body);
+    const dt = new DataTransfer();
+    document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
+    return [dt.getData('text/plain'), dt.getData('text/html')];
+}"""
+
+
+def test_copy_without_math_also_keeps_only_what_the_reader_sees(home, browse):
+    built_page(home, '<section data-concept="One"><div class="stage"><p>Plain words here.</p></div>'
+                     '<figcaption data-beat="Alpha">No math.</figcaption><figcaption data-beat="Beta">Later.</figcaption></section>')
+    page = browse(app={})
+    page.keyboard.press("g")  # an open panel is the runtime's, and not copied either
+    plain, rich = page.evaluate(COPY_ALL)
+    assert "Plain words here." in plain and "No math." in plain
+    for gone in ("1/2", "data-source", "Later", "Beta"):  # the bar, the source, a hidden caption, the open beat list
+        assert gone not in plain and gone not in rich, gone
+
+
+def test_copy_leaves_out_what_is_hidden_with_opacity(home, browse):
+    scene = ("const g = d3.select(stage).append('circle').attr('cx', 320).attr('cy', 200).attr('r', 50).node(); bite.tex(stage, 'LATER', 320, 300);"
+             "beat('A'); beat('B', t => t.from(stage, { opacity: 0 }));")
+    built_page(home, one(scene))
+    page = browse()
+    plain, rich = page.evaluate(COPY_ALL)
+    assert "LATER" not in plain and "LATER" not in rich
+    page.keyboard.press("ArrowRight")
+    page.wait_for_timeout(1500)
+    assert "LATER" in page.evaluate(COPY_ALL)[0]
 
 
 def test_the_caption_editor_of_a_long_landscape_caption_stays_in_the_window_and_esc_restores_the_columns(home, browse):
