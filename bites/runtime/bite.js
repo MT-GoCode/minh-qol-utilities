@@ -366,13 +366,13 @@
   const keysOf = c => custom[c.id] ?? c.keys;
   const saveKeys = () => (app ? app.post('keys', { op: 'page', value: custom }) : localStorage.setItem('bites-keys', JSON.stringify(custom)));
 
-  // The app's own keys, as {key, mods}: key is a lowercase letter, a digit, a sign, or left right up down tab.
+  // The app's own keys, as {key, mods}: key is a lowercase letter, a digit, a sign, or left right up down.
   const SIGN = { BracketLeft: '[', BracketRight: ']', Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", Minus: '-',
-    Equal: '=', Backquote: '`', Backslash: '\\', Tab: 'tab', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+    Equal: '=', Backquote: '`', Backslash: '\\', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
   const codeKey = code => (/^Key.$/.test(code) ? code[3].toLowerCase() : /^Digit.$/.test(code) ? code[5] : SIGN[code]);
   const MODS = [['control', '⌃', 'ctrlKey'], ['option', '⌥', 'altKey'], ['shift', '⇧', 'shiftKey'], ['command', '⌘', 'metaKey']];
   const comboName = ({ key, mods }) => MODS.filter(([m]) => mods.includes(m)).map(([, s]) => s).join('') +
-    ({ left: '←', right: '→', up: '↑', down: '↓', tab: '⇥' }[key] ?? key.toUpperCase());
+    ({ left: '←', right: '→', up: '↑', down: '↓' }[key] ?? key.toUpperCase());
 
   function drawKeys() {
     const chip = (text, then) => {
@@ -422,7 +422,7 @@
   // An app key needs ⌘ or ⌃, so that it never takes a key that a page uses.
   async function setMenuKey(m, e) {
     const key = codeKey(e.code);
-    if (!(e.metaKey || e.ctrlKey) || !key) return bite.toast('An app key is ⌘ or ⌃ with a letter, a digit, a sign, an arrow or tab');
+    if (!(e.metaKey || e.ctrlKey) || !key) return bite.toast('An app key is ⌘ or ⌃ with a letter, a digit, a sign or an arrow');
     menu = await app.post('keys', { op: 'menu', id: m.id, key, mods: MODS.filter(([, , flag]) => e[flag]).map(([m]) => m) });
   }
 

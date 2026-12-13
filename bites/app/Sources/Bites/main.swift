@@ -220,14 +220,12 @@ private func makeMenu() -> NSMenu {
         item("Show Next Tab", "selectNextTab:", "]", [.command, .shift]),
         hidden(item("Show Previous Tab", "selectPreviousTab:", key(NSLeftArrowFunctionKey), [.command, .option])),
         hidden(item("Show Next Tab", "selectNextTab:", key(NSRightArrowFunctionKey), [.command, .option])),
-        hidden(item("Show Previous Tab", "selectPreviousTab:", key(NSBackTabCharacter), [.control, .shift])),
-        hidden(item("Show Next Tab", "selectNextTab:", "\t", .control)),
     ] + (1...9).map { hidden(item($0 == 9 ? "Show Last Tab" : "Show Tab \($0)", "showTab:", "\($0)"), tag: $0) })
     return main
 }
 
 /// The reader's keys. Menu keys go to the page as {id, title, key, mods}: key is a lowercase letter, a digit, a sign,
-/// or left right up down tab, and mods are among control option shift command. Changes are kept in UserDefaults.
+/// or left right up down, and mods are among control option shift command. Changes are kept in UserDefaults.
 enum Keys {
     private static var items: [String: NSMenuItem] = [:], defaults: [String: [String: Any]] = [:]
     private static let arrows = ["left": NSLeftArrowFunctionKey, "right": NSRightArrowFunctionKey, "up": NSUpArrowFunctionKey, "down": NSDownArrowFunctionKey]
@@ -279,8 +277,6 @@ enum Keys {
     private static func combo(_ item: NSMenuItem) -> [String: Any] {
         var key = item.keyEquivalent, mods = item.keyEquivalentModifierMask
         if let arrow = arrows.first(where: { String(UnicodeScalar(UInt16($0.value))!) == key }) { key = arrow.key }
-        else if key == "\t" { key = "tab" }
-        else if key == String(UnicodeScalar(UInt16(NSBackTabCharacter))!) { key = "tab"; mods.insert(.shift) }
         else if key != key.lowercased() { key = key.lowercased(); mods.insert(.shift) }  // an uppercase letter is Shift and the letter
         return ["key": key, "mods": flags.filter { mods.contains($0.1) }.map(\.0)]
     }
@@ -289,7 +285,6 @@ enum Keys {
         let key = combo["key"] as! String, names = combo["mods"] as! [String]
         var mods = NSEvent.ModifierFlags(flags.filter { names.contains($0.0) }.map(\.1))
         if let arrow = arrows[key] { item.keyEquivalent = String(UnicodeScalar(UInt16(arrow))!) }
-        else if key == "tab" { item.keyEquivalent = mods.contains(.shift) ? String(UnicodeScalar(UInt16(NSBackTabCharacter))!) : "\t" }
         else if key.first!.isLetter && mods.contains(.shift) { item.keyEquivalent = key.uppercased(); mods.remove(.shift) }
         else { item.keyEquivalent = key }
         item.keyEquivalentModifierMask = mods

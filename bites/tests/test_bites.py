@@ -1673,7 +1673,7 @@ def test_the_app_keeps_question_files_moves_them_on_send_redraws_on_resolve_and_
     assert got["refused"] and not (home / "bites/files.bite/x.json").exists() and not (questions / "x.json").exists()
     assert got["sent"] == 1 and [q["text"] for q in got["listed"]["sent"]] == ["Why?"] and (questions / "sent/q1.json").exists()
     assert (got["reopen"]["key"], got["reopen"]["mods"], got["moved"]["key"]) == ("t", ["shift", "command"], "y")
-    assert got["next"] == [["]", "shift command"], ["right", "option command"], ["tab", "control"]]
+    assert got["next"] == [["]", "shift command"], ["right", "option command"]]
     r = bites(home / "bites", "resolve", "files", "q1")
     assert r.returncode == 0, r.stderr
     assert wait_for(questions / "draft/resolved.json")["text"] == "redrawn"
