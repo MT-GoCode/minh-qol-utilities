@@ -52,7 +52,10 @@ def name(view: tuple[str, str]) -> str:
 def check(index: Path, offset: int, out: Path, asked: list[tuple[str, str]]) -> tuple[str, list[str], dict]:
     """Checks what changed and keeps its pictures in out/shots. Returns the mode of the hour, every beat in order, and
     per view the beats whose picture changed. Page line n is bite.html line n - offset."""
-    return asyncio.run(_check(index, offset, out, [*SHOT, *(v for v in asked if v not in SHOT)]))
+    try:
+        return asyncio.run(_check(index, offset, out, [*SHOT, *(v for v in asked if v not in SHOT)]))
+    except Error as e:  # the browser itself failed: a crashed page, a timeout
+        raise BiteError(f"page failed: {e.message}") from e
 
 
 async def _check(index: Path, offset: int, out: Path, views: list[tuple[str, str]]):
@@ -116,6 +119,8 @@ async def _check(index: Path, offset: int, out: Path, views: list[tuple[str, str
                 raise BiteError("page failed:\n  " + "\n  ".join(dict.fromkeys(errors)))
             sun = await first[0].evaluate("document.documentElement.classList.contains('dark') ? 'dark' : 'light'")
             found = [await page.evaluate("bite.beats.map(b => [b.id, b.concept.section.dataset.key])") for page in first]
+            if any(k is None for f in found for _, k in f):
+                raise BiteError("a <section> has no key from the build, so it could never be checked again. Write it as <section data-concept=...>")
             beats = [b for b, _ in found[0]]
             if (other := [b for b, _ in found[1]]) != beats:
                 raise BiteError(f"the beats differ: landscape has {', '.join(beats)}, portrait has {', '.join(other)}")
@@ -135,6 +140,8 @@ async def _check(index: Path, offset: int, out: Path, views: list[tuple[str, str
             ran = await asyncio.gather(*(shoot(browser, v, todo[v][k::n], beats) for v, n in pages.items() for k in range(n)),
                                        return_exceptions=True)
             if failed := next((r for r in ran if isinstance(r, BaseException)), None):
+                for f in compared.values():
+                    f.cancel()
                 raise failed
             lost = [m for f in compared.values() for m in await f if m]
         finally:

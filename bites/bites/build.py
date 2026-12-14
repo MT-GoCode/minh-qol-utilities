@@ -24,7 +24,7 @@ CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
 CAPTION = re.compile(r"""(<figcaption\b(?:[^>"']|"[^"]*"|'[^']*')*)>(.*?)</figcaption>""", re.S)  # a ">" in a quoted value is not the tag's end
 # Where a "<figcaption" is text, not a caption.
 NOT_MARKUP = re.compile(r"<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->", re.S)
-SECTION = re.compile(r"<section\b.*?</section>", re.S)
+SECTION = re.compile(r"<section\b.*?</section>", re.S | re.I)
 # A compiled block is good until its text, the colors, this package or a locked dependency changes.
 SALT = b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py"))) + (RUNTIME.parent / "uv.lock").read_bytes()
 
