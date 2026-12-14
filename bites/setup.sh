@@ -33,7 +33,10 @@ mkdir -p "$HOME/Applications"
 cp -R "$HERE/app/build/Bites.app" "$HOME/Applications/Bites.app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Bites.app"
 
-# A built page holds the runtime that built it, so every bite is built again with this one. A build runs two WebKits.
-find "$HOME/bites" -mindepth 2 -maxdepth 2 -path '*.bite/bite.html' | sed 's|.*/\([^/]*\)\.bite/bite.html$|\1|' | xargs -P "$(( $(sysctl -n hw.ncpu) / 2 ))" -I{} "$HOME/.local/bin/bites" build {} | awk '/^built/'
+# A built page holds the runtime that built it, so every bite is built again with this one. One bite at a time: each
+# build already spreads its beats over parallel pages.
+find "$HOME/bites" -mindepth 2 -maxdepth 2 -path '*.bite/bite.html' | sed 's|.*/\([^/]*\)\.bite/bite.html$|\1|' | while read -r slug; do
+  "$HOME/.local/bin/bites" build "$slug" | awk '/^built/'
+done
 
 echo "bites: setup OK"

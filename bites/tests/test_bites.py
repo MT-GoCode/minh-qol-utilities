@@ -268,6 +268,20 @@ def test_rebuild_shows_only_changed_beats_and_show_prints_a_picture(home):
     assert jpeg.size == (1288, 472)
 
 
+def test_a_rebuild_checks_only_the_concepts_that_changed_and_a_missing_picture(home):
+    bite = write(home, captions("First.", "Second."))
+    build(home)
+    shot = lambda b: bite / ".build/shots/light landscape" / f"{b}.png"
+    first, second = shot("c0 a"), shot("c1 a")
+    before = first.stat().st_mtime_ns, second.stat().st_mtime_ns
+    change(bite, "Second.", "Second, edited.")
+    assert "landscape, light | 1 of 2 beats shown" in bites(home, "build", "t", "--mode", "light").stdout
+    assert first.stat().st_mtime_ns == before[0] and second.stat().st_mtime_ns != before[1]  # the first concept was not shot again
+    first.unlink()
+    build(home)
+    assert first.exists()
+
+
 def test_cache_recompiles_only_changed_blocks(home):
     bite = copy(home, "residual")
     assert "1 blocks compiled, 0 cached" in build(home, "residual")
@@ -1287,7 +1301,7 @@ def test_an_element_for_one_orientation_is_only_in_that_one_and_the_window_decid
 
 @pytest.mark.parametrize("find, replace, expect", [
     ('data-for="portrait">Tall.', 'data-for="phone">Tall.', 'data-for="phone" is not landscape or portrait'),
-    ('<figcaption data-beat="b">Two.', '<figcaption data-beat="other">Two.', "animation beats [b] do not match captions [other]"),
+    ('<figcaption data-beat="b">Two.', '<figcaption data-beat="other">Two.', "the beats differ: landscape has a/a, b/b, c/c, portrait has a/a, b/other, c/c"),
     ('<figcaption data-beat="b">One.', '<figcaption data-beat="other">One.', "the beats differ: landscape has a/a, b/other, c/c, portrait has a/a, b/b, c/c"),
 ])
 def test_two_versions_that_do_not_fit_together_fail(home, find, replace, expect):

@@ -24,6 +24,7 @@ CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
 CAPTION = re.compile(r"""(<figcaption\b(?:[^>"']|"[^"]*"|'[^']*')*)>(.*?)</figcaption>""", re.S)  # a ">" in a quoted value is not the tag's end
 # Where a "<figcaption" is text, not a caption.
 NOT_MARKUP = re.compile(r"<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->", re.S)
+SECTION = re.compile(r"<section\b.*?</section>", re.S)
 # A compiled block is good until its text, the colors, this package or a locked dependency changes.
 SALT = b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py"))) + (RUNTIME.parent / "uv.lock").read_bytes()
 
@@ -86,6 +87,21 @@ def _stamp(src: str) -> str:
         parts += [src[at:m.start()], f'{m.group(1)} data-src="{n}" data-source="{source}">{m.group(2)}</figcaption>']
         at = m.end()
     return "".join(parts) + src[at:]
+
+
+def _keyed(body: str, around: str) -> str:
+    """Each section of the body carries a key of what can change what it shows: its source, its place, the rest of the
+    body, the page around the body and this tool. The check skips a concept whose key is the one it last passed with."""
+    spans = [m.span() for m in NOT_MARKUP.finditer(body)]
+    found = [m for m in SECTION.finditer(body) if not any(a <= m.start() < b for a, b in spans)]
+    rest = "".join(body[a:b] for a, b in zip([0, *(m.end() for m in found)], [*(m.start() for m in found), len(body)]))
+    base = hashlib.sha256(SALT + around.encode() + rest.encode()).hexdigest()
+    parts, at = [], 0
+    for i, m in enumerate(found):
+        key = hashlib.sha256(f"{base} {i} {m.group()}".encode()).hexdigest()[:16]
+        parts += [body[at:m.start()], f'<section data-key="{key}"', body[m.start() + len("<section"):m.end()]]
+        at = m.end()
+    return "".join(parts) + body[at:]
 
 
 def _replace(path: Path, text: str) -> None:
@@ -163,13 +179,16 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
         "bite_js": (RUNTIME / "bite.js").read_text(),
         "body": body,
     }
-    page = re.sub(r"\{\{(\w+)\}\}", lambda m: fill[m.group(1)], (RUNTIME / "template.html").read_text())
+    template = (RUNTIME / "template.html").read_text()
+    fill_in = lambda values: re.sub(r"\{\{(\w+)\}\}", lambda m: values[m.group(1)], template)
+    page = fill_in({**fill, "body": _keyed(body, fill_in({**fill, "body": ""}))})
+    offset = fill_in({**fill, "body": "\0"}).split("\0")[0].count("\n")  # page line n is bite.html line n - offset
     index = bite / "index.html"
     draft = bite / ".index.html"  # replaces the last good page only when every step passes, as the build's last write
     draft.write_text(page)
     try:
-        sun, views = check(draft, page[:page.rindex(body)].count("\n"))
-        status = _record(bite, out, views, sun, mode, orientation, title, tags,
+        sun, beats, changed = check(draft, offset, out, _asked(mode, orientation))
+        status = _record(bite, out, sun, beats, changed, mode, orientation, title, tags,
                          f"{len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached", t0)
         os.replace(draft, index)
     finally:
@@ -177,24 +196,22 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
     return status
 
 
-def _record(bite: Path, out: Path, views: dict, sun: str, mode: str, orientation: str, title: re.Match, tags: str,
-            blocks: str, t0: float) -> str:
-    """Writes the shots, meta.json and the grid of a checked build, and returns its status."""
-    modes = colors.MODES if mode == "both" else [sun if mode == "sun" else mode]
+def _asked(mode: str, orientation: str) -> list[tuple[str, str]]:
+    """The views a grid may show. "sun" may be either mode."""
+    modes = colors.MODES if mode in ("both", "sun") else [mode]
     orientations = colors.ORIENTATIONS if orientation == "both" else [orientation]
-    beats, grids = list(views[colors.VIEWS[0]]), []
-    names = {b: b.replace("/", " ") for b in beats}
-    for view, shots in views.items():
-        kept = out / "shots" / " ".join(view)
-        kept.mkdir(parents=True, exist_ok=True)
-        before = {p.stem: p.read_bytes() for p in kept.glob("*.png")}
-        changed = [b for b in beats if before.get(names[b]) != shots[b]] or beats
-        for old in kept.glob("*.png"):
-            old.unlink()
-        for b in beats:
-            (kept / f"{names[b]}.png").write_bytes(shots[b])
-        if view[0] in modes and view[1] in orientations:
-            grids.append((f"{view[1]}, {view[0]} | {len(changed)} of {len(beats)} beats shown", view[1], [shots[b] for b in changed]))
+    return [(m, o) for o in orientations for m in modes]
+
+
+def _record(bite: Path, out: Path, sun: str, beats: list[str], changed: dict, mode: str, orientation: str,
+            title: re.Match, tags: str, blocks: str, t0: float) -> str:
+    """Writes meta.json and the grid of a checked build, and returns its status."""
+    grids = []
+    for view in _asked(sun if mode == "sun" else mode, orientation):
+        folder = out / "shots" / " ".join(view)
+        picked = changed[view] or beats
+        grids.append((f"{view[1]}, {view[0]} | {len(picked)} of {len(beats)} beats shown", view[1],
+                      [(folder / f"{b.replace('/', ' ')}.png").read_bytes() for b in picked]))
     meta = {
         "title": html.unescape(title.group(1).strip()),
         "tags": [t.strip() for t in html.unescape(tags).split(",") if t.strip()],
