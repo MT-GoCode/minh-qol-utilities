@@ -103,8 +103,9 @@ async def _check(index: Path, offset: int, out: Path):
                 if len(todo[o]) <= pages[o]:
                     break
                 pages[o] += 1
-            ran = await asyncio.gather(*(shoot(browser, o, todo[o][k::n], beats) for o, n in pages.items() for k in range(n)),
-                                       return_exceptions=True)
+            # Each page takes a run of neighbouring beats, so a concept's scene is built on one page, not on every page.
+            runs = [(o, todo[o][len(todo[o]) * k // n:len(todo[o]) * (k + 1) // n]) for o, n in pages.items() for k in range(n)]
+            ran = await asyncio.gather(*(shoot(browser, o, items, beats) for o, items in runs), return_exceptions=True)
             if failed := next((r for r in ran if isinstance(r, BaseException)), None):
                 raise failed
         finally:
