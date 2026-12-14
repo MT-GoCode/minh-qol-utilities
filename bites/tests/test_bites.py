@@ -19,7 +19,7 @@ from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 from bites import BiteError
-from bites.build import _sun, build as build_here
+from bites.build import build as build_here
 from bites.code import highlight
 
 
@@ -93,24 +93,22 @@ def line_of(bite: Path, text: str) -> int:
 
 
 def shots(home: Path, name="t"):
-    return [Image.open(p).convert("RGB") for p in sorted((home / f"{name}.bite/.build/shots/light landscape").glob("*.png"))]
+    return [Image.open(p).convert("RGB") for p in sorted((home / f"{name}.bite/.build/shots/landscape").glob("*.png"))]
 
 
 # ---------------------------------------------------------------- pages and pictures
 
 @pytest.fixture
 def browse(home):
-    """Opens the page of a built bite in a mode, or by the sun with mode=None. One WebKit, closed after the test."""
+    """Opens the page of a built bite. One WebKit, closed after the test."""
     with sync_playwright() as p:
         browser = p.webkit.launch()
 
-        def page(name="t", mode="light", size=(1280, 800), at=None, app=None):
+        def page(name="t", size=(1280, 800), app=None):
             tab = browser.new_page(viewport={"width": size[0], "height": size[1]})
-            if at:
-                tab.clock.set_fixed_time(at)
             if app is not None:
                 tab.add_init_script(FAKE_APP % json.dumps(app))
-            tab.goto((home / f"{name}.bite/index.html").as_uri() + (f"?mode={mode}" if mode else ""))
+            tab.goto((home / f"{name}.bite/index.html").as_uri())
             tab.wait_for_function("bite.ready")
             return tab
 
@@ -152,7 +150,7 @@ FAKE_APP = """(() => {
 @pytest.fixture
 def softmax_page(home, browse):
     example(home, "softmax")
-    return browse("softmax", mode=None)
+    return browse("softmax")
 
 
 def shot(page) -> Image.Image:
@@ -172,16 +170,13 @@ def ink(img: Image.Image) -> int:
 
 STAGE, CAPTION = (0, 0, 1280, 590), (0, 595, 1280, 750)
 
-# The colors of the page in each mode, stated here and never read from the code under test.
-SEEN = {
-    "light": dict(bg=(255, 255, 255), ink=(0, 0, 0), grid=(0x8c, 0x8c, 0x8c), score=(0x3f, 0x5f, 0x9e)),
-    "dark": dict(bg=(0, 0, 0), ink=(255, 255, 255), grid=(0x73, 0x73, 0x73), score=(0x8a, 0xb4, 0xf0)),
-}
+# The colors of the page, stated here and never read from the code under test.
+SEEN = dict(bg=(0, 0, 0), ink=(255, 255, 255), grid=(0x73, 0x73, 0x73), score=(0x8a, 0xb4, 0xf0))
 
 
 # ---------------------------------------------------------------- bite sources
 
-LIST = "<style>:root { --score: light-dark(#3f5f9e, #8ab4f0); --washy: light-dark(#eeeeee, #222222); }</style>"
+LIST = "<style>:root { --score: #8ab4f0; --washy: #222222; }</style>"
 CAP = "<figcaption data-beat='x'>a</figcaption>"
 TIKZ = "<script type='text/tikz'>\n\\begin{tikzpicture}\n%s\n\\end{tikzpicture}\n%s</script>"
 RECT = "const r = d3.select(stage).append('rect').attr('width', 640).attr('height', 400).attr('fill', 'blue').node();"
@@ -231,21 +226,14 @@ def test_highlight_marks_cross_tokens_and_lines():
     assert out.count('<span class="line">') == 2
 
 
-def test_sun_is_at_the_time_zones_city():
-    assert [float(v) for v in _sun("/x/zoneinfo/America/Los_Angeles").split(",")] == pytest.approx([34.0522, -118.2428], abs=1e-3)
-    assert [float(v) for v in _sun("/x/zoneinfo/Asia/Ho_Chi_Minh").split(",")] == pytest.approx([10.75, 106.6667], abs=1e-3)
-    with pytest.raises(BiteError, match="no city"):
-        _sun("/x/zoneinfo/UTC")
-
-
 # ---------------------------------------------------------------- what a build makes
 
 @pytest.mark.parametrize("name", BEATS)
 def test_example_builds_and_shows_every_beat(home, name):
     bite = copy(home, name)
-    bites(home, "build", name, "--mode", "light")
+    bites(home, "build", name)
     assert json.loads((bite / ".build/meta.json").read_text())["beats"] == BEATS[name]
-    shots = [Image.open(bite / ".build/shots/light landscape" / f"{b.replace('/', ' ')}.png").convert("RGB") for b in BEATS[name]]
+    shots = [Image.open(bite / ".build/shots/landscape" / f"{b.replace('/', ' ')}.png").convert("RGB") for b in BEATS[name]]
     for shot in shots:
         assert ink(shot.crop(STAGE)) > 1000
         assert ink(shot.crop(CAPTION)) > 1000
@@ -271,11 +259,11 @@ def test_rebuild_shows_only_changed_beats_and_show_prints_a_picture(home):
 def test_a_rebuild_checks_only_the_concepts_that_changed_and_a_missing_picture(home):
     bite = write(home, captions("First.", "Second."))
     build(home)
-    shot = lambda b: bite / ".build/shots/light landscape" / f"{b}.png"
+    shot = lambda b: bite / ".build/shots/landscape" / f"{b}.png"
     first, second = shot("c0 a"), shot("c1 a")
     before = first.stat().st_mtime_ns, second.stat().st_mtime_ns
     change(bite, "Second.", "Second, edited.")
-    assert "landscape, light | 1 of 2 beats shown" in bites(home, "build", "t", "--mode", "light").stdout
+    assert "landscape | 1 of 2 beats shown" in bites(home, "build", "t").stdout
     assert first.stat().st_mtime_ns == before[0] and second.stat().st_mtime_ns != before[1]  # the first concept was not shot again
     first.unlink()
     build(home)
@@ -285,11 +273,11 @@ def test_a_rebuild_checks_only_the_concepts_that_changed_and_a_missing_picture(h
 def test_a_cached_build_still_fails_on_a_new_defect_twice_and_rechecks_all_after_a_shared_edit(home):
     bite = write(home, "<script>const shared = 1;</script>" + captions("First.", "Second."))
     build(home)
-    first = bite / ".build/shots/light landscape/c0 a.png"
-    change(bite, "Second.", "<span style='color:black'>Second.</span>")  # lost in dark mode, in one concept
+    first = bite / ".build/shots/landscape/c0 a.png"
+    change(bite, "Second.", WORDS * 64)  # too long to read in landscape, a defect only stepping the concept finds
     for _ in range(2):  # a failed build keeps no keys, so it fails again
-        assert "c1/a: something drawn" in refused(home)
-    change(bite, "<span style='color:black'>Second.</span>", "Second.")
+        assert "Split it into more beats" in refused(home)
+    change(bite, WORDS * 64, "Second.")
     build(home)
     before = first.stat().st_mtime_ns
     change(bite, "const shared = 1;", "const shared = 2;")  # code that every concept can use
@@ -447,7 +435,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 %% beat: Two
   \begin{scope}[on background layer]\fill[red, fill opacity=0.5] (-3,-3) rectangle (4,4);\end{scope}
 \end{tikzpicture}</script><figcaption data-beat="One">a</figcaption><figcaption data-beat="Two">b</figcaption></section>""")
-    frames = re.findall(r'<div data-beat="[^"]*"><div class="view light" data-for="landscape">.*?</div>', page, re.S)
+    frames = re.findall(r'<div data-beat="[^"]*"><div class="view" data-for="landscape">.*?</div>', page, re.S)
     assert len(frames) == 2
     boxes = [re.search(r"viewBox='([^']+)'", f).group(1) for f in frames]
     assert boxes[0] == boxes[1]
@@ -458,7 +446,7 @@ def test_tikz_beats_share_a_frame_and_hold_only_their_parts(home):
 def test_two_tikz_blocks_do_not_share_ids(home):
     block = r"<section data-concept='C%d'><script type='text/tikz'>\begin{tikzpicture}\node{%s};\end{tikzpicture}</script><figcaption data-beat='B'>c</figcaption></section>"
     page = built_page(home, block % (1, "abc") + block % (2, r"\textsf{abc}") + block % (3, "abc"))  # 1 and 3 are the same picture
-    svgs = re.findall(r'<div class="view light" data-for="landscape">(<svg.*?</svg>)', page, re.S)
+    svgs = re.findall(r'<div class="view" data-for="landscape">(<svg.*?</svg>)', page, re.S)
     ids = [set(re.findall(r"""\bid=["']([^"']+)""", s)) for s in svgs]
     assert len(ids) == 3 and all(ids) and len(set.union(*ids)) == sum(map(len, ids))
     for s, own in zip(svgs, ids):
@@ -505,7 +493,7 @@ def test_mpl_draws_the_characters_it_is_given(home):
 def test_an_mpl_label_past_the_figure_edge_is_whole(home, browse):
     built_page(home, mpl("ax.set_xlabel('gggg', fontsize=90)"))
     page = browse()
-    bottom = page.evaluate("document.querySelector('.view.light[data-for=landscape] svg').getBoundingClientRect().bottom")
+    bottom = page.evaluate("document.querySelector('.view[data-for=landscape] svg').getBoundingClientRect().bottom")
     below = np.asarray(shot(page))[int(bottom) + 2:750]
     assert (below < 100).all(axis=2).sum() > 2000  # the caption alone is a few dozen
 
@@ -555,7 +543,7 @@ def test_defect_fails_build(home, name, find, replace, expect):
     (LIST + "\n<section data-concept='A'><p style='color: #123456'>a</p>" + CAP + "</section>", "bite.html:2: the color #123456 is outside"),
     (LIST + one("new THREE.Color(0xff00ff); beat('A'); beat('B');"), "the color 0xff00ff is outside"),
     (LIST + LIST.replace("score", "other").replace("washy", "washz") + "<section data-concept='A'>" + CAP + "</section>", "a second color list"),
-    (LIST.replace("#8ab4f0", "#222222") + "<section data-concept='A'>" + CAP + "</section>", "hard to see in dark mode"),
+    (LIST.replace("#8ab4f0", "#222222") + "<section data-concept='A'>" + CAP + "</section>", "hard to see: #222222 has contrast"),
     (LIST + "\n" + one("d3.select(stage).attr('fill', 'var(--scroe)'); beat('A'); beat('B');"), "bite.html:2: no color named 'scroe'"),
     (LIST + "\n<section data-concept='A'><pre style='color:#f00' data-lang='python'>\na = '#123'\n</pre>" + CAP + "</section>", "bite.html:2: the color #f00"),
     (LIST + "<section data-concept='A'><figcaption data-beat='x'>$\\color{score}{x}$</figcaption></section>", "useTextcolor"),
@@ -563,7 +551,7 @@ def test_defect_fails_build(home, name, find, replace, expect):
     (LIST.replace("--score", "--lambda") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
     (LIST.replace("--score", "--Score") + "<section data-concept='A'>" + CAP + "</section>", "a color is `--name"),
     (LIST.replace("--score", "--grid") + "<section data-concept='A'>" + CAP + "</section>", "already taken"),
-    (LIST.replace("#3f5f9e", "blue") + "<section data-concept='A'>" + CAP + "</section>", "a color is `--name"),
+    (LIST.replace("#8ab4f0", "blue") + "<section data-concept='A'>" + CAP + "</section>", "a color is `--name"),
     ("<section data-concept='A'><figcaption data-beat='x'>$\\textcolor{nope}{x}$</figcaption></section>", "no color named"),
     ("<section data-concept='A'><pre data-lang='python'>\n" + "x = 1\n" * 60 + "</pre>" + CAP + "</section>", "too big for the stage"),
     ("<section data-concept='A'><figcaption data-beat='x'>\\(x^2\\)</figcaption></section>", "unrendered math"),
@@ -620,7 +608,7 @@ def test_a_slug_that_cannot_be_a_link_fails(home):
 
 def test_a_page_background_fails_the_build(home):
     write(home, "<style>body { background: white; }</style>" + html("<p>a</p>"))
-    assert "mode and not in" in refused(home)
+    assert "the page background is rgb(0, 0, 0) and rgb(255, 255, 255)" in refused(home)
 
 
 def test_images_and_sliders_keep_their_own_colors(home):
@@ -847,7 +835,7 @@ def test_code_marks_and_lines_are_addressable(softmax_page):
 def test_a_code_mark_takes_the_color_of_its_name(home, browse):
     built_page(home, LIST + html("<pre data-lang='python'>\n⟦score:a⟧ = ⟦other:b⟧\n</pre>"))
     tints = browse().evaluate("[...document.querySelectorAll('.mark')].map(m => getComputedStyle(m).backgroundColor)")
-    assert tints == ["rgba(63, 95, 158, 0.2)", "rgba(0, 0, 0, 0.2)"]
+    assert tints == ["rgba(138, 180, 240, 0.2)", "rgba(255, 255, 255, 0.2)"]
 
 
 def test_a_set_at_the_start_of_a_beat_stays_in_that_beat(home):
@@ -881,8 +869,9 @@ def test_a_loop_beat_repeats_until_left(home, browse):
         xs.append(page.evaluate("gsap.getProperty('rect', 'x')"))
         page.wait_for_timeout(70)
     assert any(b < a for a, b in zip(xs, xs[1:])) and any(b > a for a, b in zip(xs, xs[1:]))
-    page.keyboard.press("D")
-    page.wait_for_function("location.search === '?mode=dark' && window.bite && bite.ready")
+    page.evaluate("window.old = true")
+    page.set_viewport_size({"width": 1200, "height": 800})  # a reload, which lands on the end state of the beat
+    page.wait_for_function("!window.old && window.bite && bite.ready")
     xs = []
     for _ in range(12):
         xs.append(page.evaluate("gsap.getProperty('rect', 'x')"))
@@ -903,7 +892,7 @@ def test_random_numbers_do_not_depend_on_how_the_reader_arrives(home, browse):
         page.evaluate("i => bite.go(i, { instant: true })", i)
         in_order.append(shot(page))
     for i in (2, 4):
-        page.goto((home / "t.bite/index.html").as_uri() + "?mode=light#" + page.evaluate("i => bite.beats[i].id", i))
+        page.goto((home / "t.bite/index.html").as_uri() + "#" + page.evaluate("i => bite.beats[i].id", i))
         page.reload()
         page.wait_for_function("bite.ready")
         page.evaluate("i => bite.go(i, { instant: true })", i)
@@ -913,7 +902,7 @@ def test_random_numbers_do_not_depend_on_how_the_reader_arrives(home, browse):
 
 def test_p5_pointer_is_in_canvas_pixels_at_any_window_size(home, browse):
     built_page(home, div("window.sketch = new p5(s => { s.setup = () => s.createCanvas(stage.clientWidth, stage.clientHeight); }, stage)"))
-    page = browse(mode=None, size=(640, 400))
+    page = browse(size=(640, 400))
     page.wait_for_timeout(200)
     x, y = page.evaluate("(() => { const r = document.querySelector('canvas').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()")
     page.mouse.move(x, y)
@@ -1014,54 +1003,29 @@ def test_labels_are_hidden_with_their_svg(home, hidden):
     assert a == 0 and b > 500
 
 
-# ---------------------------------------------------------------- day and night
-
-@pytest.mark.parametrize("at, dark", [("2026-12-01T20:00:00Z", False), ("2026-12-02T06:00:00Z", True)])  # noon and 22:00 in Los Angeles
-def test_day_is_white_and_night_is_black(home, browse, at, dark):
-    page_source = built_page(home, one("beat('A'); beat('B');"))
-    (home / "t.bite/index.html").write_text(re.sub(r'data-sun="[^"]+"', 'data-sun="34.05,-118.24"', page_source, count=1))
-    page = browse(mode=None, at=at)
-    assert page.evaluate("document.documentElement.classList.contains('dark')") is dark
-    assert shot(page).getpixel((5, 5)) == ((0, 0, 0) if dark else (255, 255, 255))
-
-
-@pytest.mark.parametrize("press", [lambda p: p.keyboard.press("D"), lambda p: p.click(".bite-moon")])
-def test_switching_mode_keeps_the_beat_at_its_end_state(home, browse, press):
-    example(home, "softmax")
-    page = browse("softmax")
-    page.keyboard.press("End")
-    press(page)
-    page.wait_for_function("location.search === '?mode=dark' && window.bite && bite.ready")
-    assert page.evaluate("location.hash") == "#softmax/normalize"
-    dark = shot(page)
-    page.evaluate("bite.go(2, { instant: true })")
-    assert ImageChops.difference(dark, shot(page)).getbbox() is None
-    assert dark.getpixel((5, 5)) == (0, 0, 0)
-
+# ---------------------------------------------------------------- colors
 
 @pytest.mark.parametrize("name", BEATS)
-@pytest.mark.parametrize("mode", SEEN)
-def test_every_tool_draws_clearly_in_both_modes(home, browse, name, mode):
+def test_every_tool_draws_clearly_on_black(home, browse, name):
     example(home, name)
-    page = browse(name, mode)
+    page = browse(name)
     page.evaluate("bite.go(bite.beats.length - 1, { instant: true })")
     stage = shot(page).crop(STAGE)
-    paper = SEEN[mode]["bg"]
+    paper = SEEN["bg"]
     assert stage.getpixel((2, 2)) == paper
     assert sum(max(abs(a - b) for a, b in zip(px, paper)) > 100 for px in pixels(stage)) > 2000
 
 
-def test_a_tikz_double_line_has_a_gap_in_both_modes(home, browse):
+def test_a_tikz_double_line_has_a_gap(home, browse):
     built_page(home, tikz(r"\draw[double, double distance=20pt, line width=5pt] (0,0) -- (8,0);"))
-    for mode, seen in SEEN.items():
-        page = browse(mode=mode)
-        x, y = page.evaluate("(() => { const r = document.querySelector('.stage').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()")
-        assert shot(page).getpixel((int(x), int(y))) == seen["bg"]
+    page = browse()
+    x, y = page.evaluate("(() => { const r = document.querySelector('.stage').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()")
+    assert shot(page).getpixel((int(x), int(y))) == SEEN["bg"]
 
 
 def test_stretchy_latex_takes_its_color(home, browse):
     built_page(home, LIST + html("<p>$\\textcolor{score}{\\sqrt{d}}$</p>"))
-    page = browse(mode="dark")
+    page = browse()
     fill, color = page.evaluate("(() => { const s = document.querySelector('.katex svg'); return [getComputedStyle(s).fill, getComputedStyle(s.parentElement).color] })()")
     assert fill == color == "rgb(138, 180, 240)"
 
@@ -1072,17 +1036,16 @@ def test_color_names_reach_latex_js_p5_tikz_and_mpl(home, browse):
     svg = one(RECT.replace("'blue'", "bite.color('score')") + "beat('A'); beat('B');")
     p5 = one("new p5(s => { s.setup = () => s.createCanvas(600, 400); s.draw = () => { s.fill(bite.color('score')); s.rect(0, 0, 600, 400); }; }, stage); beat('A'); beat('B');", stage='<div class="stage"></div>').replace("data-concept=\"C\"", "data-concept=\"P\"")
     built_page(home, LIST + tikz + mpl + svg + p5)
-    for mode, seen in SEEN.items():
-        page, rgb = browse(mode=mode), seen["score"]
-        for i in (0, 1, 2, 4):
-            page.evaluate("i => bite.go(i, { instant: true })", i)
-            page.wait_for_timeout(100)
-            assert sum(px == rgb for px in pixels(shot(page).crop(STAGE))) > 5000, (mode, i)
-        page.evaluate("bite.go(0)")
-        assert page.evaluate("getComputedStyle([...document.querySelectorAll('figcaption.on .katex-html .mord')].find(n => n.textContent === 'x')).color") == f"rgb{rgb}"
+    page, rgb = browse(), SEEN["score"]
+    for i in (0, 1, 2, 4):
+        page.evaluate("i => bite.go(i, { instant: true })", i)
+        page.wait_for_timeout(100)
+        assert sum(px == rgb for px in pixels(shot(page).crop(STAGE))) > 5000, i
+    page.evaluate("bite.go(0)")
+    assert page.evaluate("getComputedStyle([...document.querySelectorAll('figcaption.on .katex-html .mord')].find(n => n.textContent === 'x')).color") == f"rgb{rgb}"
 
 
-# ---------------------------------------------------------------- every tool against every way a mode can break it
+# ---------------------------------------------------------------- every tool's defaults show on black
 
 # What each tool draws when nobody picks a color, one thing at a time, and how many pixels of which color it must show.
 DEFAULTS = {
@@ -1153,45 +1116,15 @@ DEFAULTS = {
     },
 }
 
-# The same mistake in each tool: a color that only one mode's background shows. Each must fail the build.
-
-LOST = {
-    "svg black": svg("d3.select(stage).append('rect').attr('width', 200).attr('height', 99).attr('fill', 'black')"),
-    "svg white line": svg("d3.select(stage).append('line').attr('x2', 600).attr('y2', 300).attr('stroke', 'white')"),
-    "html black text": html("<p style='color:black'>text</p>"),
-    "html white box": html("<div style='background:white;width:99px;height:99px'></div>"),
-    "p5 white": p5("s.fill(255); s.noStroke(); s.rect(50, 50, 90, 90)"),
-    "p5 background": p5("s.background(255)"),
-    "canvas default": canvas("g.fillRect(9, 9, 99, 99)"),
-    "three white": three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()))"),
-    "three background": three("world.background = new THREE.Color('black')"),
-    "three unlit": three("world.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: bite.color('score') })))"),
-    "mpl black": mpl("ax.plot([0, 1], color='k')"),
-    "mpl quiver": bare("ax.quiver([0, 1], [0, 1], [1, 1], [1, 0])"),
-    "mpl table": bare("ax.table([['a', 'b']], loc='center')"),
-    "mpl gray image": mpl("ax.imshow([[0, 1]], cmap='gray')"),
-    "tikz black": tikz(r"\draw[black] (0,0) -- (3,2);"),
-    "tikz white fill": tikz(r"\fill[white] (0,0) rectangle (3,2); \node {a};"),
-    "pgfplots black": tikz(r"\begin{axis}\addplot[color=black] {x};\end{axis}"),
-}
-
-
 @pytest.mark.parametrize("tool", DEFAULTS)
-def test_every_default_shows_in_both_modes(home, browse, tool):
+def test_every_default_shows_on_black(home, browse, tool):
     built_page(home, batch({name: body for name, (body, _) in DEFAULTS[tool].items()}))
-    for mode, seen in SEEN.items():
-        page = browse(mode=mode)
-        for name, (_, expected) in DEFAULTS[tool].items():
-            page.evaluate("id => bite.go(bite.beats.findIndex(b => b.id === id), { instant: true })", beat_id(name))
-            stage = np.asarray(shot(page).crop((0, 0, 1280, 690))).astype(int)  # a one-line caption is under it
-            for color, least in expected.items():
-                assert (abs(stage - seen[color]).max(axis=2) < 40).sum() >= least, f"{tool} {name} in {mode}: {color}"
-
-
-def test_a_color_only_one_mode_shows_fails_the_build(home):
-    write(home, batch(LOST))
-    stderr = refused(home)
-    assert [name for name in LOST if f"{beat_id(name)}: something drawn" not in stderr] == []
+    page = browse()
+    for name, (_, expected) in DEFAULTS[tool].items():
+        page.evaluate("id => bite.go(bite.beats.findIndex(b => b.id === id), { instant: true })", beat_id(name))
+        stage = np.asarray(shot(page).crop((0, 0, 1280, 690))).astype(int)  # a one-line caption is under it
+        for color, least in expected.items():
+            assert (abs(stage - SEEN[color]).max(axis=2) < 40).sum() >= least, f"{tool} {name}: {color}"
 
 
 # ---------------------------------------------------------------- any screen, and what the build shows
@@ -1279,12 +1212,12 @@ def test_portrait_scrolls_a_long_caption_keeps_labels_on_their_points_and_a_new_
 
 def test_a_resized_window_rebuilds_the_scene_at_the_same_beat(home, browse):
     example(home, "descent")
-    page = browse("descent", mode="light")
+    page = browse("descent")
     page.keyboard.press("End")
     page.evaluate("window.old = true")
     page.set_viewport_size({"width": 450, "height": 800})
     page.wait_for_function("!window.old && window.bite && bite.ready")
-    assert page.evaluate("[location.hash, location.search, document.querySelector('canvas').offsetWidth]") == ["#descent/converge", "?mode=light", 418]
+    assert page.evaluate("[location.hash, location.search, document.querySelector('canvas').offsetWidth]") == ["#descent/converge", "", 418]
     page.wait_for_timeout(600)
     page.evaluate("window.same = true")
     page.wait_for_timeout(600)
@@ -1311,7 +1244,7 @@ TWO_VERSIONS = LIST + """<section data-concept="A"><svg class="stage" data-for="
 
 
 def test_an_element_for_one_orientation_is_only_in_that_one_and_the_window_decides(home, browse):
-    assert built_page(home, TWO_VERSIONS).count('class="view ') == 4  # a block for one orientation holds no picture of the other
+    assert built_page(home, TWO_VERSIONS).count('class="view"') == 2  # a block for one orientation holds no picture of the other
     seen = """[box, ...[...document.querySelectorAll('figcaption')].map(n => n.textContent), [...document.querySelectorAll('section')].map(s => s.dataset.concept).join(''),
         document.querySelectorAll('.bite-figure').length, [...document.querySelectorAll('.view')].every(v => (v.dataset.for === 'portrait') === (innerWidth < innerHeight))]"""
     page = browse()
@@ -1340,8 +1273,8 @@ def test_the_app_alone_has_the_link_button_and_it_asks_the_app_to_copy(home, bro
     assert browse("softmax").locator(".bite-link").count() == 0
     for size in ((1280, 800), (450, 800)):
         page = browse("softmax", size=size, app={})
-        link, moon = page.evaluate("['.bite-link', '.bite-moon'].map(n => document.querySelector(n).getBoundingClientRect().x)")
-        assert page.is_visible(".bite-prev") and link < moon
+        keys, link = page.evaluate("['.bite-keys-open', '.bite-link'].map(n => document.querySelector(n).getBoundingClientRect().x)")
+        assert page.is_visible(".bite-prev") and keys < link
     page.click(".bite-link")
     assert ["copy", {}] in page.evaluate("posted")
 
@@ -1515,7 +1448,7 @@ def test_the_keys_list_shows_every_key_and_changes_them(home, browse):
     page.click(".bite-keys > .bite-chip")  # reset all
     page.keyboard.press("ArrowLeft")
     assert page.evaluate("location.hash") == "#softmax/exponentiate"
-    page.click(".bite-keys-row:has-text('Day or night') .bite-chip >> nth=0")
+    page.click(".bite-keys-row:has-text('Replay') .bite-chip >> nth=0")
     page.keyboard.press("Meta+d")
     assert page.wait_for_selector(".bite-toast:has-text('without')")
     app = browse("softmax", app={})
@@ -1553,11 +1486,11 @@ def test_listen_prints_every_sent_question_once_and_keeps_listening(home):
     listen = listener(home, "softmax", "sigmoid")
     first, text, resolve, _ = (listen.next() for _ in range(4))
     assert 'Question k9 about bite://softmax, at softmax/exponentiate, on "$e^{s_i}$", 50% across and 25% down the picture above the bar, in landscape' in first
-    assert str(bite / ".build/shots/light landscape/softmax exponentiate.png") in first and (bite / ".build/shots/light landscape/softmax exponentiate.png").exists()
+    assert str(bite / ".build/shots/landscape/softmax exponentiate.png") in first and (bite / ".build/shots/landscape/softmax exponentiate.png").exists()
     assert text.strip() == "Why e?" and resolve.strip() == "When it is answered: bites resolve softmax k9"
     sent(bite, id="m2", text="And the sum?", orientation="portrait")
     nxt = listen.next()
-    assert "Question m2" in nxt and str(bite / ".build/shots/light portrait/softmax exponentiate.png") in nxt  # k9 is not printed again
+    assert "Question m2" in nxt and str(bite / ".build/shots/portrait/softmax exponentiate.png") in nxt  # k9 is not printed again
     assert listen.poll() is None
     listen.kill()
 
@@ -1587,21 +1520,14 @@ def test_resolve_takes_named_questions_or_all_and_refuses_an_unknown_id(home):
 @pytest.mark.parametrize("flags, size, labels", [
     ([], (1288, 464), 1),
     (["--orientation", "portrait"], (728, 704), 1),
-    (["--mode", "both", "--orientation", "both"], (1288, 32 + 2 * (32 + 408) + 2 * (32 + 648)), 4),
+    (["--orientation", "both"], (1288, 32 + (32 + 408) + (32 + 648)), 2),
 ])
 def test_the_build_shows_the_views_it_is_asked_for(home, flags, size, labels):
     example(home, "sigmoid")
     out = bites(home, "build", "sigmoid", *flags).stdout
     assert out.count("beats shown") == labels
     w, h = Image.open(home / "sigmoid.bite/.build/grid.png").size
-    assert (w, h) == (max(size[0], 640), size[1] + (8 if len(flags) < 4 else 0))
-
-
-def test_a_named_mode_is_shown_whatever_the_hour(home):
-    example(home, "sigmoid")
-    for mode, seen in SEEN.items():
-        bites(home, "build", "sigmoid", "--mode", mode)
-        assert Image.open(home / "sigmoid.bite/.build/grid.png").getpixel((20, 100)) == seen["bg"]
+    assert (w, h) == (max(size[0], 640), size[1] + (8 if flags[1:] != ["both"] else 0))
 
 
 # ---------------------------------------------------------------- Bites.app, built from this checkout, isolated home

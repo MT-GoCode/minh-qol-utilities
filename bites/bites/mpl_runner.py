@@ -33,7 +33,7 @@ plt.rcParams.update({
     **dict.fromkeys(["figure.facecolor", "axes.facecolor", "legend.facecolor"], C["bg"]),
     **dict.fromkeys(["axes3d.xaxis.panecolor", "axes3d.yaxis.panecolor", "axes3d.zaxis.panecolor"], C["bg"]),
 })
-# A block runs once per view and must draw the same data.
+# A block runs once per orientation and must draw the same data.
 random.seed(0)
 np.random.seed(0)
 default_rng = np.random.default_rng

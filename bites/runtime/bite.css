@@ -27,8 +27,7 @@ svg.stage, .stage > svg, .bite-frames svg, .bite-figure svg { width: 100%; heigh
 
 .bite-frames, .bite-figure { display: grid; grid-template: 100% / 100%; }
 .bite-frames > * { grid-area: 1 / 1; min-height: 0; }
-.view { display: none; height: 100%; min-height: 0; }
-:root:not(.dark) .view.light, :root.dark .view.dark { display: block; }
+.view { height: 100%; min-height: 0; }
 
 /* The captions of a concept lie on each other, so its stage has one size on every beat: what its longest caption
    leaves. The runtime fits them (fitCaptions). */
@@ -57,8 +56,6 @@ pre.code {
 :root.portrait pre.code { padding: 0 .6em; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 pre.code .line { display: block; padding: 0 .4em; margin: 0 -.4em; border-radius: 3px; }
 pre.code .mark { border-radius: 3px; }
-/* Code has the same shape in both modes: the two styles differ in color only. */
-pre.code span { font-weight: inherit !important; font-style: inherit !important; text-decoration: none !important; border: 0 !important; }
 
 .katex { font-size: 1.05em; }
 .bite-svg-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; pointer-events: none; }
@@ -81,10 +78,8 @@ pre.code span { font-weight: inherit !important; font-style: inherit !important;
 .bite-side.right { right: 8px; }
 .bite-side button { padding: 4px 9px; opacity: .6; }
 .bite-bar svg { display: block; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.bite-moon { font-size: 16px !important; }
-:root.dark .bite-moon { opacity: 1; }
 .bite-ask { font-weight: 700; }
-.bite-ask.on { opacity: 1; background: light-dark(#1e8a46, #3fbf6d) !important; color: var(--bg) !important; }
+.bite-ask.on { opacity: 1; background: #3fbf6d !important; color: var(--bg) !important; }
 /* A long name is cut, the beat count never. */
 .bite-title { display: flex; justify-content: center; min-width: 18em; white-space: nowrap; }
 .bite-title :first-child { overflow: hidden; text-overflow: ellipsis; }

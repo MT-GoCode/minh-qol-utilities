@@ -53,11 +53,12 @@ def _svg(svg: str, prefix: str) -> str:
 
 
 def _frames_html(frames: dict[str, list], prefix: str, tag: str) -> str:
-    """frames[view] is the block's [beat name, svg] list. The page shows the svg of its view, and a block for one orientation holds only that one."""
+    """frames[orientation] is the block's [beat name, svg] list. The page keeps the svg of its orientation, and a block
+    for one orientation holds only that one."""
     only = FOR.search(tag)
     names = [n for n, _ in next(iter(frames.values()))]
-    views = ["".join(f'<div class="view {mode}" data-for="{orientation}">{_svg(f[k][1], f"{prefix}-{mode}-{orientation}-{k}")}</div>'
-                     for (mode, orientation), f in ((v.split(), f) for v, f in frames.items()) if not only or only.group(1) == orientation)
+    views = ["".join(f'<div class="view" data-for="{orientation}">{_svg(f[k][1], f"{prefix}-{orientation}-{k}")}</div>'
+                     for orientation, f in frames.items() if not only or only.group(1) == orientation)
              for k in range(len(names))]
     only = only.group() if only else ""
     if names[0] is None:
@@ -112,21 +113,8 @@ def _replace(path: Path, text: str) -> None:
     os.replace(part, path)
 
 
-def _sun(localtime: str) -> str:
-    """Latitude and longitude of the time zone's city, from macOS's own time zone table."""
-    zone = localtime.split("/zoneinfo/")[1]
-    row = next((l.split("\t") for l in Path("/usr/share/zoneinfo/zone.tab").read_text().splitlines()
-                if l.split("\t")[2:3] == [zone]), None)
-    if not row:
-        raise BiteError(f"the time zone {zone} has no city in zone.tab, so day and night are unknown")
-    def degrees(s: str) -> float:  # +DDMM, +DDDMM, +DDMMSS or +DDDMMSS
-        d = len(s) - 1 - (2 if len(s) in (5, 6) else 4)
-        return (1 if s[0] == "+" else -1) * (int(s[1:1 + d]) + int(s[1 + d:3 + d]) / 60 + int(s[3 + d:] or 0) / 3600)
-    return ",".join(str(degrees(s)) for s in re.findall(r"[+-]\d+", row[1]))
-
-
-def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
-    """Builds and checks every view, and draws a grid of each view that mode and orientation ask for."""
+def build(bite: Path, orientation: str = "landscape") -> str:
+    """Builds and checks both orientations, and draws a grid of the ones asked for."""
     t0 = time.time()
     if not re.fullmatch(r"[a-z0-9-]+", bite.stem):
         raise BiteError(f"'{bite.stem}' cannot be a bite:// link. A slug is lowercase letters, digits and dashes")
@@ -151,11 +139,11 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
              for m in blocks}
     # Reversed: of two equal blocks the first one is compiled, so an error names its line.
     fresh = {files[m.start()]: m for m in reversed(blocks) if not files[m.start()].exists()}
-    with ThreadPoolExecutor(max_workers=max(1, len(colors.VIEWS) * len(fresh))) as pool:
-        runs = {(file, view): pool.submit(COMPILERS[m.group(1)], m.group(2), line(m.start(2)), palette[view[0]], view[1])
-                for file, m in fresh.items() for view in colors.VIEWS}
+    with ThreadPoolExecutor(max_workers=max(1, len(colors.ORIENTATIONS) * len(fresh))) as pool:
+        runs = {(file, o): pool.submit(COMPILERS[m.group(1)], m.group(2), line(m.start(2)), palette, o)
+                for file, m in fresh.items() for o in colors.ORIENTATIONS}
         for file, m in fresh.items():
-            frames = {" ".join(view): runs[file, view].result() for view in colors.VIEWS}
+            frames = {o: runs[file, o].result() for o in colors.ORIENTATIONS}
             if len({tuple(n for n, _ in f) for f in frames.values()}) > 1:
                 raise BiteError(f"bite.html:{line(m.start(2))}: the beats differ between landscape and portrait")
             _replace(file, json.dumps(frames))
@@ -172,7 +160,6 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
     body = META.sub(blank, TITLE.sub(blank, BLOCK.sub(compiled, src), count=1), count=1)
     fill = {
         "head": title.group(),
-        "sun": _sun(os.path.realpath("/etc/localtime")),
         "palette_css": colors.css(palette),
         "vendor_css": (RUNTIME / "vendor/vendor.css").read_text(),
         "bite_css": (RUNTIME / "bite.css").read_text(),
@@ -189,8 +176,8 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
     draft = bite / ".index.html"  # replaces the last good page only when every step passes, as the build's last write
     draft.write_text(page)
     try:
-        sun, beats, changed = check(draft, offset, out, _asked(mode, orientation))
-        status = _record(bite, out, sun, beats, changed, mode, orientation, title, tags,
+        beats, changed = check(draft, offset, out)
+        status = _record(bite, out, beats, changed, orientation, title, tags,
                          f"{len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached", t0)
         os.replace(draft, index)
     finally:
@@ -198,21 +185,14 @@ def build(bite: Path, mode: str = "sun", orientation: str = "landscape") -> str:
     return status
 
 
-def _asked(mode: str, orientation: str) -> list[tuple[str, str]]:
-    """The views a grid may show. "sun" may be either mode."""
-    modes = colors.MODES if mode in ("both", "sun") else [mode]
-    orientations = colors.ORIENTATIONS if orientation == "both" else [orientation]
-    return [(m, o) for o in orientations for m in modes]
-
-
-def _record(bite: Path, out: Path, sun: str, beats: list[str], changed: dict, mode: str, orientation: str,
+def _record(bite: Path, out: Path, beats: list[str], changed: dict, orientation: str,
             title: re.Match, tags: str, blocks: str, t0: float) -> str:
     """Writes meta.json and the grid of a checked build, and returns its status."""
     grids = []
-    for view in _asked(sun if mode == "sun" else mode, orientation):
-        folder = out / "shots" / " ".join(view)
-        picked = changed[view] or beats
-        grids.append((f"{view[1]}, {view[0]} | {len(picked)} of {len(beats)} beats shown", view[1],
+    for o in colors.ORIENTATIONS if orientation == "both" else [orientation]:
+        folder = out / "shots" / o
+        picked = changed[o] or beats
+        grids.append((f"{o} | {len(picked)} of {len(beats)} beats shown", o,
                       [(folder / f"{b.replace('/', ' ')}.png").read_bytes() for b in picked]))
     meta = {
         "title": html.unescape(title.group(1).strip()),

@@ -15,7 +15,7 @@ from . import BiteError
 
 MARK = re.compile(r"⟦([^⟦⟧]*?)⟧")
 NAME = re.compile(r"([a-z][a-z0-9-]*):(.*)", re.S)
-STYLES = {"pre.code": "default", ":root.dark pre.code": "github-dark"}
+STYLES = {"pre.code": "github-dark"}
 
 
 def css() -> str:

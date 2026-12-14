@@ -12,14 +12,11 @@
   // Bites.app sets this before the page runs. It keeps files for the page: the reader's questions and keys.
   const app = window.biteApp;
 
-  // Day or night where the page was built, unless ?mode= says otherwise.
-  const query = new URLSearchParams(location.search), asked = query.get('mode');
-  const dark = asked ? asked === 'dark' : SunCalc.getPosition(new Date(), ...root.dataset.sun.split(',').map(Number)).altitude < 0;
-  root.classList.toggle('dark', dark);
+  const query = new URLSearchParams(location.search);
   // Text keeps one size against the short side of the window, and the page fills the rest.
   const portrait = innerWidth < innerHeight, SHORT = portrait ? 450 : 800;
   root.classList.toggle('portrait', portrait);
-  // A reload recolors and resizes everything, canvases included. 'still' lands on the end state of the beat.
+  // A reload resizes everything, canvases included. 'still' lands on the end state of the beat.
   const address = changes => {
     const q = new URLSearchParams(query);
     q.delete('still');
@@ -27,7 +24,6 @@
     return location.pathname + (String(q) && `?${q}`);
   };
   const reload = changes => location.replace(address({ ...changes, still: '' }) + location.hash);
-  const switchMode = () => reload({ mode: dark ? 'light' : 'dark' });
 
   const listed = name => getComputedStyle(root).getPropertyValue(`--${name}`).trim();
   bite.color = name => listed(name) || fail(`no color named "${name}"`);
@@ -322,7 +318,6 @@
     nav.append(right);
     btn(right, 'bite-keys-open', 'Keys', icon('keys'), () => toggle(keysPanel));
     if (app) btn(right, 'bite-link', 'Copy the link to this beat', icon('link'), () => app.post('copy'));  // a bite:// link
-    btn(right, 'bite-moon', 'Day or night', '☾', switchMode);
     if (app) {
       askButton = btn(left, 'bite-ask', 'Ask a question: then click on the picture (or ⌘-click it)', '?', () => setAsking(!asking));
       btn(left, 'bite-send', 'Send the questions to the agent', icon('send'), () => send().catch(e => bite.toast(e.message)));
@@ -356,7 +351,6 @@
     { id: 'replay', name: 'Replay the beat', keys: ['r'], run: () => go(cur) },
     { id: 'jump', name: 'List of beats', keys: ['g'], run: () => toggle(jump) },
     { id: 'keys', name: 'This list of keys', keys: ['k'], run: () => toggle(keysPanel) },
-    { id: 'mode', name: 'Day or night', keys: ['d'], run: switchMode },
     { id: 'close', name: 'Close a list, stop asking', keys: ['Escape'], run: () => { toggle(jump, false); if (asking) setAsking(false); } },
   ];
   const keyOf = e => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
@@ -701,7 +695,7 @@
     bite.ready = true;
   }
 
-  // Library defaults that one of the modes hides.
+  // Library defaults that the black background hides.
   const create = p5.prototype.createCanvas;
   p5.prototype.createCanvas = function (...args) {
     const canvas = create.apply(this, args);

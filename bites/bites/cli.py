@@ -34,7 +34,7 @@ def cmd_build(args) -> None:
 
     bite = _bite(args.bite, "bite.html")
     with _locked(bite):
-        status = build(bite, args.mode, args.orientation)
+        status = build(bite, args.orientation)
     grid = bite / ".build/grid.png"
     if args.show:
         from PIL import Image
@@ -118,7 +118,7 @@ def cmd_listen(args) -> None:
             except FileNotFoundError:  # resolved since the glob
                 continue
             bite = f.parent.parent.parent
-            shot = bite / f".build/shots/light {q['orientation']}" / f"{q['beat'].replace('/', ' ')}.png"
+            shot = bite / ".build/shots" / q["orientation"] / f"{q['beat'].replace('/', ' ')}.png"
             print(f"Question {q['id']} about bite://{bite.stem}, at {q['beat']}, on \"{q['target']}\", {q['x']:.0%} across and "
                   f"{q['y']:.0%} down {WHERE[q['orientation']]} ({shot}):\n   {q['text']}\n"
                   f"   When it is answered: bites resolve {bite.stem} {q['id']}\n", flush=True)
@@ -146,7 +146,6 @@ def main() -> None:
     b.add_argument("bite", help="slug in ~/bites, or a path to a .bite folder")
     b.add_argument("--show", action="store_true",
                    help="print the grid as one data URI, which Claude Code's Bash tool shows as a picture")
-    b.add_argument("--mode", choices=["sun", "light", "dark", "both"], default="sun", help="grid of which mode (default: by the sun)")
     b.add_argument("--orientation", choices=["landscape", "portrait", "both"], default="landscape", help="grid of which orientation")
     b.set_defaults(fn=cmd_build)
     o = sub.add_parser("open", help="show a bite in Bites.app (one tab per bite)")
