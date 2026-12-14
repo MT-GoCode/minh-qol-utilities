@@ -38,6 +38,9 @@ CLEAR = 23
 COMPARED = [("light", "landscape"), ("dark", "landscape")]
 SHOT = [*COMPARED, ("light", "portrait")]  # every build keeps these; a grid can ask for the others
 PAGES = 8  # measured: 137 beats in one browser take 14.6 s on 1 page, 4.5 s on 4 and 2.9 s on 8
+# Measured: 8 pages shoot about 50 pictures a second, so about 27 light and dark pairs, and one comparison takes 20 ms.
+# That is about half a core: 2 processes keep up with room to spare.
+COMPARERS = 2
 FRAMES = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"  # the beat is painted
 OWN = "img, image:not(.bite-frames *, .bite-figure *), input, select"  # their colors are their own: covered to compare
 
@@ -99,15 +102,15 @@ async def _check(index: Path, offset: int, out: Path, views: list[tuple[str, str
             shots[view][beats[i]] = (seen, kept)
             if all(beats[i] in shots[v] for v in COMPARED):
                 nonlocal pool
-                pool = pool or ProcessPoolExecutor(os.cpu_count())
+                pool = pool or ProcessPoolExecutor(COMPARERS)
                 light, dark = (shots[v][beats[i]][1] for v in COMPARED)
                 compared[beats[i]] = asyncio.get_running_loop().run_in_executor(pool, _lost_both, beats[i], light, dark)
 
     async with async_playwright() as p:
         browser = await p.webkit.launch()
         try:
-            # One page per orientation first: the beats, and the key of each beat's concept, which a version of a
-            # section for one orientation makes different in the other.
+            # One page per orientation first: the beats, and the key of each beat's concept. A section kept for one
+            # orientation only (data-for) is its own concept with its own key, so a beat's key can differ between them.
             first = await asyncio.gather(*(open_page(browser, view) for view in (None, ("light", "portrait"))))
             if errors:
                 raise BiteError("page failed:\n  " + "\n  ".join(dict.fromkeys(errors)))
@@ -121,13 +124,18 @@ async def _check(index: Path, offset: int, out: Path, views: list[tuple[str, str
             todo = {v: [i for i, b in enumerate(beats) if done.get(name(v), {}).get(b) != keys[v[1]][i]
                         or not (out / "shots" / name(v) / f"{b.replace('/', ' ')}.png").exists()]
                     for v in views}
-            # The pages go where the work is: each view gets a share of PAGES as large as its share of the beats.
-            total = sum(map(len, todo.values()))
-            jobs = []
-            for v, items in todo.items():
-                n = min(len(items), max(1, round(PAGES * len(items) / total))) if items else 0
-                jobs += [shoot(browser, v, items[k::n], beats) for k in range(n)]
-            await asyncio.gather(*jobs)
+            # The pages go where the work is: every view with work gets one, and each further page goes to the view
+            # with the most beats per page, to PAGES in all.
+            pages = {v: 1 for v, items in todo.items() if items}
+            while pages and sum(pages.values()) < PAGES:
+                v = max(pages, key=lambda v: len(todo[v]) / pages[v])
+                if len(todo[v]) <= pages[v]:
+                    break
+                pages[v] += 1
+            ran = await asyncio.gather(*(shoot(browser, v, todo[v][k::n], beats) for v, n in pages.items() for k in range(n)),
+                                       return_exceptions=True)
+            if failed := next((r for r in ran if isinstance(r, BaseException)), None):
+                raise failed
             lost = [m for f in compared.values() for m in await f if m]
         finally:
             await browser.close()
@@ -148,7 +156,9 @@ async def _check(index: Path, offset: int, out: Path, views: list[tuple[str, str
         for b, (seen, _) in shots[v].items():
             files[b].write_bytes(seen)
         done[name(v)] = dict(zip(beats, keys[v[1]]))
-    done_file.write_text(json.dumps(done, indent=1))
+    part = done_file.with_suffix(".part")  # a build stopped while writing leaves the last good list
+    part.write_text(json.dumps(done, indent=1))
+    os.replace(part, done_file)
     return sun, list(beats), changed
 
 

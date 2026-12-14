@@ -91,11 +91,13 @@ def _stamp(src: str) -> str:
 
 def _keyed(body: str, around: str) -> str:
     """Each section of the body carries a key of what can change what it shows: its source, its place, the rest of the
-    body, the page around the body and this tool. The check skips a concept whose key is the one it last passed with."""
-    spans = [m.span() for m in NOT_MARKUP.finditer(body)]
-    found = [m for m in SECTION.finditer(body) if not any(a <= m.start() < b for a, b in spans)]
+    body, every script and style in the body (a section's script or style reaches the whole page), the page around the
+    body and this tool. The check skips a concept whose key is the one it last passed with."""
+    markup = list(NOT_MARKUP.finditer(body))
+    found = [m for m in SECTION.finditer(body) if not any(n.start() <= m.start() < n.end() for n in markup)]
     rest = "".join(body[a:b] for a, b in zip([0, *(m.end() for m in found)], [*(m.start() for m in found), len(body)]))
-    base = hashlib.sha256(SALT + around.encode() + rest.encode()).hexdigest()
+    shared = "".join(n.group() for n in markup)
+    base = hashlib.sha256(SALT + around.encode() + rest.encode() + shared.encode()).hexdigest()
     parts, at = [], 0
     for i, m in enumerate(found):
         key = hashlib.sha256(f"{base} {i} {m.group()}".encode()).hexdigest()[:16]

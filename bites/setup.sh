@@ -35,8 +35,13 @@ cp -R "$HERE/app/build/Bites.app" "$HOME/Applications/Bites.app"
 
 # A built page holds the runtime that built it, so every bite is built again with this one. One bite at a time: each
 # build already spreads its beats over parallel pages.
-find "$HOME/bites" -mindepth 2 -maxdepth 2 -path '*.bite/bite.html' | sed 's|.*/\([^/]*\)\.bite/bite.html$|\1|' | while read -r slug; do
-  "$HOME/.local/bin/bites" build "$slug" | awk '/^built/'
+# A bite that fails does not stop the others, and setup fails at the end.
+failed=""
+for page in "$HOME"/bites/*.bite/bite.html; do
+  [ -e "$page" ] || continue
+  slug="$(basename "$(dirname "$page")" .bite)"
+  "$HOME/.local/bin/bites" build "$slug" < /dev/null | awk '/^built/' || failed="$failed $slug"
 done
+[ -z "$failed" ] || { echo "bites: these did not build:$failed"; exit 1; }
 
 echo "bites: setup OK"

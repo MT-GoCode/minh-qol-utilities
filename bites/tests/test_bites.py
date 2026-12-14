@@ -282,6 +282,32 @@ def test_a_rebuild_checks_only_the_concepts_that_changed_and_a_missing_picture(h
     assert first.exists()
 
 
+def test_a_cached_build_still_fails_on_a_new_defect_twice_and_rechecks_all_after_a_shared_edit(home):
+    bite = write(home, "<script>const shared = 1;</script>" + captions("First.", "Second."))
+    build(home)
+    first = bite / ".build/shots/light landscape/c0 a.png"
+    change(bite, "Second.", "<span style='color:black'>Second.</span>")  # lost in dark mode, in one concept
+    for _ in range(2):  # a failed build keeps no keys, so it fails again
+        assert "c1/a: something drawn" in refused(home)
+    change(bite, "<span style='color:black'>Second.</span>", "Second.")
+    build(home)
+    before = first.stat().st_mtime_ns
+    change(bite, "const shared = 1;", "const shared = 2;")  # code that every concept can use
+    build(home)
+    assert first.stat().st_mtime_ns != before
+
+
+def test_an_edit_to_one_concepts_script_rechecks_a_concept_that_uses_it(home):
+    stage = '<svg class="stage" viewBox="0 0 640 400"></svg>'
+    write(home, f'<section data-concept="A">{stage}<figcaption data-beat="a">a</figcaption>'
+                "<script>function helper() { return 1; } bite.scene(({ beat }) => { beat('a'); });</script></section>"
+                f'<section data-concept="B">{stage}<figcaption data-beat="b">b</figcaption>'
+                "<script>bite.scene(({ beat }) => { helper(); beat('b'); });</script></section>")
+    build(home)
+    change(home / "t.bite", "function helper() { return 1; } ", "")
+    assert "helper" in refused(home)
+
+
 def test_cache_recompiles_only_changed_blocks(home):
     bite = copy(home, "residual")
     assert "1 blocks compiled, 0 cached" in build(home, "residual")
