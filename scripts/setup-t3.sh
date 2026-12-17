@@ -57,7 +57,7 @@ ok = "The interface is the product; the implementation is a detail." in r and "R
 sys.exit(not ok)' || bad "a T3 Claude thread does not run the doctrine: $reply"
 ok "a T3 Claude thread runs Minh's doctrine, in Code Mode, without Agent"
 
-APP="$(ls -d /Applications/T3\ Code*.app 2>/dev/null | head -1 || true)"
+APP="$(ls -d {,"$HOME"}/Applications/T3\ Code*.app 2>/dev/null | head -1 || true)"
 if [ "$OS" = Darwin ] && [ -n "$APP" ]; then
   DS="$HOME/.t3/userdata/desktop-settings.json"
   if python3 -c 'import json,os,sys; p=sys.argv[1]; sys.exit(not (os.path.exists(p) and json.load(open(p)).get("localEnvironmentEnabled") is False))' "$DS"; then
