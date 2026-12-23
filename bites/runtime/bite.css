@@ -31,10 +31,11 @@ svg.stage, .stage > svg, .bite-frames svg, .bite-figure svg { width: 100%; heigh
 
 /* The captions of a concept lie on each other, so its stage has one size on every beat: what its longest caption
    leaves. The runtime fits them (fitCaptions). */
-.bite-captions { flex: none; display: grid; margin: 20px 0 12px; overflow: hidden; cursor: default; }
+.bite-captions { grid-template-columns: 100%; flex: none; display: grid; margin: 20px 0 12px; overflow: hidden; cursor: default; }
 figcaption { grid-area: 1 / 1; justify-self: center; align-self: start; visibility: hidden; max-width: min(34em, 100%); }
+figcaption, figcaption .katex-display { padding-right: 2px; }  /* KaTeX's subscript spacer sticks out 2px at any font size */
 figcaption.on { visibility: visible; }
-figcaption.two { max-width: none; column-count: 2; column-gap: 2em; }
+figcaption.two { max-width: 100%; column-count: 2; column-gap: 2em; }
 figcaption .katex-display { break-inside: avoid; }
 .bite-cap-edit {
   display: block; width: 34em; max-width: 100%; box-sizing: border-box; padding: 6px 8px; resize: vertical;
@@ -45,6 +46,7 @@ figcaption .katex-display { break-inside: avoid; }
 :root.portrait body > section { overflow-y: auto; }
 :root.portrait .bite-stage-area { flex: none; height: calc(100% - 160px); }
 :root.portrait .bite-captions { overflow: visible; margin: 16px 0 12px; }
+:root.portrait figcaption .katex-display { overflow: auto hidden; }
 
 pre.code {
   flex: 0 1 auto; overflow: auto; margin: 0;
@@ -92,7 +94,7 @@ pre.code .mark { border-radius: 3px; }
 
 .bite-panel {
   display: none; position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%); z-index: 5;
-  max-height: 480px; max-width: calc(100% - 16px); box-sizing: border-box; overflow: auto; min-width: 22em; padding: 8px;
+  max-height: min(480px, calc(100% - 60px)); max-width: calc(100% - 16px); box-sizing: border-box; overflow: auto; min-width: 22em; padding: 8px;
   background: var(--bg); border: 1px solid var(--grid); border-radius: 10px;
   font: 14px 'Inter', system-ui, sans-serif;
 }
@@ -139,13 +141,15 @@ pre.code .mark { border-radius: 3px; }
 }
 .bite-q-row { display: flex; justify-content: space-between; margin-top: 8px; }
 .bite-q-row button { font: inherit; color: inherit; background: none; border: 1px solid var(--grid); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+.bite-cap-row { font: 14px 'Inter', system-ui, sans-serif; }
 .bite-q-ok { background: var(--ink) !important; color: var(--bg) !important; border-color: var(--ink) !important; }
 
 .bite-toast {
-  position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
+  z-index: 32; position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
   padding: 6px 14px; border-radius: 8px; background: var(--ink); color: var(--bg);
   font: 13px 'Inter', system-ui, sans-serif;
 }
+:root:not(.portrait) .bite-toast { top: 12px; bottom: auto; }  /* off the caption */
 .bite-error {
   position: fixed; top: 0; left: 0; right: 0; z-index: 10; padding: 10px 16px;
   background: #b3261e; color: #fff; font: 14px 'JetBrains Mono', monospace; white-space: pre-wrap;

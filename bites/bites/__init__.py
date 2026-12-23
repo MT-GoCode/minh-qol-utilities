@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from pathlib import Path
@@ -10,6 +11,12 @@ os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(DATA / "playwright"))
 
 class BiteError(Exception):
     """A problem in the bite source. The message names the bite.html line when one is known."""
+
+
+def built(bite: Path) -> dict:
+    """What the last good build of a bite left in meta.json, or nothing before one."""
+    file = bite / ".build/meta.json"
+    return json.loads(file.read_text()) if file.exists() else {}
 
 
 def blank(m: re.Match) -> str:

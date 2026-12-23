@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; }
+  iframe { display: block; width: 100%; border: 0; border-radius: 12px; background: #000; }
+  p { margin: 0; padding: 12px 0; font: 14px system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<script>
+// The card of a bite in a chat (an MCP App). It talks to the chat, and it holds the bite's page in a frame, because a chat
+// stops a card that loads itself again, and the page does that when its size changes. The page sees the card as its
+// window.biteApp, as it sees Bites.app. The card needs no server: it keeps the questions and edits, and send posts them.
+const BITE = {{bite}};  // {slug, screen, page, asked, beat, shots, where}. shots and where, by orientation: the folder of pictures, and what a place is a part of
+const HEIGHT = 600;  // of a card in the text. At a laptop's 728 px width a page is landscape, and its text is 15.75 px
+
+const frame = document.createElement('iframe');
+frame.title = BITE.slug;
+let context = {}, load = 0, sending = false, drafts = [], sent = [];
+const edits = new Map();  // caption number -> {beat, was, text}. was is what the agent has, so an edit is unsent while the two differ
+const place = { beat: BITE.beat, still: false, captions: [], say: '' };
+const inert = value => JSON.stringify(value).replace(/</g, '\\u003c');  // JSON that cannot end a <script>
+
+// Runs in the page, before the bite. The card may load the page again while a call waits, so a call names its load.
+function guest(chat, load) {
+  const calls = new Map();
+  let made = 0;
+  addEventListener('message', ({ source, data }) => {
+    if (source !== parent || !calls.has(data.id)) return;
+    const { ok, no } = calls.get(data.id);
+    calls.delete(data.id);
+    if ('error' in data) no(new Error(data.error)); else ok(data.value);
+  });
+  window.biteApp = { chat, post: (name, body = {}) => new Promise((ok, no) => {
+    const id = `${load}:${++made}`;
+    calls.set(id, { ok, no });
+    parent.postMessage({ id, name, body }, '*');
+  }) };
+}
+
+function show(still) {
+  Object.assign(place, { still, captions: [...edits].map(([n, { text }]) => ({ n, text })) });
+  const host = `<script>(${guest})(${inert(place)}, ${++load})<\/script>`;
+  place.say = '';
+  frame.srcdoc = BITE.page.replace('<head>', () => '<head>' + host);
+}
+
+const unsent = () => [...edits.values()].filter(e => e.text !== e.was);
+// A send holds what it posts until the chat answers.
+const settled = () => { if (sending) throw new Error('Wait: the last send has no answer yet'); };
+
+const questions = {
+  list: () => ({ draft: drafts, sent }),
+  write: ({ question }) => { settled(); drafts = [...drafts.filter(q => q.id !== question.id), question]; },
+  delete: ({ id }) => { settled(); drafts = drafts.filter(q => q.id !== id); },
+  async send() {
+    settled();
+    const changed = unsent(), notes = drafts, from = load;
+    if (!changed.length && !notes.length) return 0;
+    let said;
+    sending = true;
+    const picture = q => (BITE.shots[q.orientation] ? ` (${BITE.shots[q.orientation]}/${q.beat.replace('/', ' ')}.png)` : '');  // none of a screen no build checked
+    const percent = v => `${Math.round(v * 100)}%`;
+    const items = [
+      ...notes.map(q => `At ${q.beat}, on "${q.target}", ${percent(q.x)} across and ${percent(q.y)} down ${BITE.where[q.orientation]}${picture(q)}:\n${q.text}`),
+      ...changed.map(e => `Change the caption at ${e.beat} from:\n${e.was}\nto:\n${e.text}`),
+    ];
+    try {
+      await call('ui/message', { role: 'user', content: [{ type: 'text', text: `About the bite ${BITE.slug}\n\n${items.map((t, k) => `${k + 1}. ${t}`).join('\n\n')}` }] });
+      drafts = [];
+      sent = [...sent, ...notes];
+      changed.forEach(e => { e.was = e.text; });
+      said = `Sent ${items.length} to the agent`;
+    } catch (e) {
+      said = e.message;
+      throw e;
+    } finally {
+      sending = false;
+      // T3 leaves full screen before it asks for the confirm, so the page that sent is gone. The new one says how it ended.
+      if (load !== from) {
+        place.say = said;
+        show(true);
+      }
+    }
+    return items.length;
+  },
+};
+const host = {
+  bite: id => { place.beat = id; },
+  keys: () => ({ page: {}, menu: [] }),
+  questions: body => questions[body.op](body),
+  caption({ n, beat, was, text }) {
+    settled();
+    edits.set(n, { beat, was: edits.get(n)?.was ?? was, text });
+    if (unsent().length) place.say = 'Press send to give the edit to the agent';
+    show(true);
+  },
+  reload: () => show(true),
+  async full() {
+    // On a phone full screen is a second copy of the card, and T3 drops the first one.
+    if (context.platform === 'mobile' && (drafts.length || unsent().length)) throw new Error('Send first. Full screen drops what is not sent');
+    const mode = context.displayMode === 'fullscreen' ? 'inline' : 'fullscreen';
+    if ((await call('ui/request-display-mode', { mode })).mode !== mode) throw new Error(`The chat did not change to ${mode}`);
+  },
+};
+
+const waiting = new Map();
+let called = 0;
+const post = message => parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+const call = (method, params) => new Promise((ok, no) => {
+  const id = ++called;
+  waiting.set(id, { ok, no });
+  post({ id, method, params });
+});
+function size() {
+  const inline = context.displayMode !== 'fullscreen', height = Math.min(HEIGHT, context.containerDimensions?.maxHeight ?? HEIGHT);
+  frame.style.height = inline ? `${height}px` : '100%';
+  if (inline) post({ method: 'ui/notifications/size-changed', params: { height } });
+}
+const chat = {
+  'ui/notifications/host-context-changed': changes => { Object.assign(context, changes); size(); },
+  // The chat reads the card after the tool answers, so of two bites shown at once both cards hold the last one.
+  'ui/notifications/tool-input': ({ arguments: { slug, screen = 'laptop', beat = null } }) => {
+    if (slug === BITE.slug && screen === BITE.screen && beat === BITE.asked) return;
+    const said = document.createElement('p');
+    said.textContent = `This card was for the bite ${slug}, and another one took its place. Ask the agent to show ${slug} again.`;
+    document.body.replaceChildren(said);
+  },
+};
+addEventListener('message', async ({ source, data }) => {
+  if (source === frame.contentWindow) {
+    const answer = body => source.postMessage({ id: data.id, ...body }, '*');
+    try { answer({ value: await host[data.name](data.body) }); } catch (e) { answer({ error: e.message }); }
+  } else if (source === parent && data?.jsonrpc === '2.0') {
+    if (data.method === 'ui/resource-teardown') post({ id: data.id, result: {} });
+    else if (data.method) chat[data.method]?.(data.params);
+    else if (waiting.has(data.id)) {
+      const { ok, no } = waiting.get(data.id);
+      waiting.delete(data.id);
+      if (data.error) no(new Error(data.error.message)); else ok(data.result);
+    }
+  }
+});
+document.body.append(frame);
+call('ui/initialize', {
+  protocolVersion: '2026-01-26', appInfo: { name: 'bites', version: '1' }, appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] },
+}).then(({ hostContext }) => {
+  context = hostContext;
+  post({ method: 'ui/notifications/initialized', params: {} });
+  size();
+  show(false);
+});
+</script>
+</body>
+</html>

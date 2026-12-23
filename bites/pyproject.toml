@@ -9,6 +9,7 @@ dependencies = [
   "pygments>=2.18",
   "playwright>=1.48",
   "pillow>=10.4",
+  "mcp>=2.4",
 ]
 
 [project.scripts]

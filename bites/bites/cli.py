@@ -9,19 +9,20 @@ import sys
 import time
 from pathlib import Path
 
-from . import HOME, BiteError
+from . import HOME, BiteError, built
+from .colors import ORIENTATIONS, VIEWS
 
 
 def _bite(arg: str, needs: str) -> Path:
     path = Path(arg).expanduser()
     bite = path if path.suffix == ".bite" else HOME / f"{arg}.bite"
     if not (bite / needs).exists():
-        sys.exit(f"bites: {bite / needs} does not exist")
+        raise BiteError(f"{bite / needs} does not exist")
     return bite.resolve()
 
 
 @contextlib.contextmanager
-def _locked(bite: Path):
+def locked(bite: Path):
     """One build or caption edit of a bite at a time: two would write the same files."""
     (bite / ".build").mkdir(exist_ok=True)
     with open(bite / ".build/lock", "w") as lock:
@@ -29,21 +30,24 @@ def _locked(bite: Path):
         yield
 
 
+def grid_jpeg(bite: Path) -> bytes:
+    from PIL import Image
+
+    jpeg = io.BytesIO()
+    Image.open(bite / ".build/grid.png").save(jpeg, "JPEG", quality=80)
+    return jpeg.getvalue()
+
+
 def cmd_build(args) -> None:
     from .build import build  # imports Playwright and Pillow, which only a build needs
 
     bite = _bite(args.bite, "bite.html")
-    with _locked(bite):
-        status = build(bite, args.orientation)
-    grid = bite / ".build/grid.png"
+    with locked(bite):
+        status = build(bite, ORIENTATIONS if args.orientation == "both" else (args.orientation,))
     if args.show:
-        from PIL import Image
-
-        jpeg = io.BytesIO()
-        Image.open(grid).save(jpeg, "JPEG", quality=80)
-        print("data:image/jpeg;base64," + base64.b64encode(jpeg.getvalue()).decode(), end="")
+        print("data:image/jpeg;base64," + base64.b64encode(grid_jpeg(bite)).decode(), end="")
     else:
-        print(f"{status}\ngrid: {grid}")
+        print(f"{status}\ngrid: {bite / '.build/grid.png'}")
 
 
 def cmd_caption(args) -> None:
@@ -52,7 +56,7 @@ def cmd_caption(args) -> None:
 
     bite = _bite(args.bite, "bite.html")
     edit = json.load(sys.stdin)
-    with _locked(bite):
+    with locked(bite):
         src = (bite / "bite.html").read_text()
         found = captions(src)
         if not 0 <= args.n < len(found) or found[args.n].group(2) != edit["was"]:
@@ -91,8 +95,8 @@ def cmd_ls(args) -> None:
         hay = " ".join([slug, m["title"], *m["tags"]]).lower()
         if all(w.lower() in hay for w in args.words):
             rows.append((m["built"], slug, m["title"], len(m["beats"])))
-    for built, slug, title, n in sorted(rows, reverse=True):
-        age = time.time() - built
+    for at, slug, title, n in sorted(rows, reverse=True):
+        age = time.time() - at
         when = f"{age / 86400:.0f}d" if age > 86400 else f"{age / 3600:.0f}h" if age > 3600 else f"{age / 60:.0f}m"
         print(f"{slug:32} {n:3} beats  {when:>4}  {title}")
 
@@ -102,8 +106,13 @@ def _sent(bite: Path) -> list[Path]:
     return sorted((bite / "questions/sent").glob("*.json"))
 
 
-# x and y are fractions of the page above the bar. A portrait page scrolls, and its shot shows only the first screen.
-WHERE = {"landscape": "the picture above the bar, in landscape", "portrait": "the whole scrolled page above the bar, in portrait"}
+# x and y are fractions of the page above the bar.
+WHERE = {"landscape": "the picture above the bar, in landscape", "portrait": "the whole scrolled page above the bar, in portrait, and the picture shows only its first screen"}
+
+
+def pictures(bite: Path, passed: list[str]) -> dict[str, Path]:
+    """The folder of beat pictures for each orientation that passed a check. A card's picture stands in where the app has none."""
+    return {("portrait" if VIEWS[v][0] < VIEWS[v][1] else "landscape"): bite / ".build/shots" / v for v in sorted(passed, key=lambda v: v in ORIENTATIONS)}
 
 
 def cmd_listen(args) -> None:
@@ -118,7 +127,8 @@ def cmd_listen(args) -> None:
             except FileNotFoundError:  # resolved since the glob
                 continue
             bite = f.parent.parent.parent
-            shot = bite / ".build/shots" / q["orientation"] / f"{q['beat'].replace('/', ' ')}.png"
+            shots = pictures(bite, built(bite).get("passed", []))
+            shot = shots[q["orientation"]] / f"{q['beat'].replace('/', ' ')}.png" if q["orientation"] in shots else "no picture of it"
             print(f"Question {q['id']} about bite://{bite.stem}, at {q['beat']}, on \"{q['target']}\", {q['x']:.0%} across and "
                   f"{q['y']:.0%} down {WHERE[q['orientation']]} ({shot}):\n   {q['text']}\n"
                   f"   When it is answered: bites resolve {bite.stem} {q['id']}\n", flush=True)
@@ -137,6 +147,12 @@ def cmd_resolve(args) -> None:
     for f in files:
         f.unlink()
     print(f"resolved {len(files)} question{'s' * (len(files) != 1)}")
+
+
+def cmd_mcp(args) -> None:
+    from .chat import server  # imports the MCP library, which nothing else needs
+
+    server().run()
 
 
 def main() -> None:
@@ -166,6 +182,8 @@ def main() -> None:
     res.add_argument("ids", nargs="*", help="none: every sent question of the bite")
     res.add_argument("--all", action="store_true", help="every sent question of every bite")
     res.set_defaults(fn=cmd_resolve)
+    mcp = sub.add_parser("mcp", help="serve agents on stdio: make a bite and show it as a card in the chat")
+    mcp.set_defaults(fn=cmd_mcp)
     args = p.parse_args()
     try:
         args.fn(args)

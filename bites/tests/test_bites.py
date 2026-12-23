@@ -1,4 +1,6 @@
 import base64
+import fcntl
+import html as html_module
 import io
 import json
 import os
@@ -716,7 +718,7 @@ def test_a_double_click_in_the_app_edits_the_caption_source_and_esc_puts_it_back
     page.dblclick("section.on figcaption.on")
     box.fill("Now $x^2$ and <em>more</em>.")
     page.keyboard.press("Meta+Enter")
-    assert page.evaluate("posted.find(([n]) => n === 'caption')") == ["caption", {"n": 0, "was": "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines.", "text": "Now $x^2$ and <em>more</em>."}]
+    assert page.evaluate("posted.find(([n]) => n === 'caption')") == ["caption", {"n": 0, "beat": "c/a", "was": "The <em>softmax</em> of $\\textcolor{score}{s}$\nspans two lines.", "text": "Now $x^2$ and <em>more</em>."}]
     assert page.locator("section.on figcaption.on .katex").count() == 1 and page.inner_text("section.on figcaption.on em") == "more"
     assert page.evaluate("location.hash") == "#c/a"
     page.evaluate("() => { const post = window.biteApp.post; window.biteApp.post = async (n, b) => { if (n === 'caption') throw new Error('the build failed'); return post(n, b); }; }")
@@ -724,21 +726,37 @@ def test_a_double_click_in_the_app_edits_the_caption_source_and_esc_puts_it_back
     page.locator("section.on figcaption.on textarea").fill("A typo $\\frac{1$ to fix")
     page.keyboard.press("Meta+Enter")
     assert page.input_value("section.on figcaption.on textarea") == "A typo $\\frac{1$ to fix"  # kept to fix and save again
-    page.click(".bite-next")  # a new beat closes the editor
+    page.click(".bite-next")  # changed text holds the beat
+    assert page.input_value("section.on figcaption.on textarea").startswith("A typo") and page.evaluate("location.hash") == "#c/a"
+    page.click(".bite-cap-row .bite-q-no")
+    page.dblclick("section.on figcaption.on")
+    page.click(".bite-next")  # an editor with nothing changed closes
     page.click(".bite-prev")
     assert page.locator("figcaption textarea").count() == 0
     page.evaluate("() => { const post = window.biteApp.post; window.biteApp.post = (n, b) => (n === 'caption' ? new Promise((_, no) => { window.fail = () => no(new Error('late failure')); }) : post(n, b)); }")  # a build still running
     page.dblclick("section.on figcaption.on")
+    page.locator("section.on figcaption.on textarea").fill("A long rewrite.")
     page.keyboard.press("Meta+Enter")
     page.dblclick("section.on figcaption.on")
     assert page.locator("figcaption textarea").count() == 0  # one save at a time
-    page.click(".bite-next")  # the reader leaves the beat, and then the build fails
+    page.click(".bite-next")  # nothing moves on until the build ends, so its failure gives the text back
+    page.click("svg.stage", modifiers=["Meta"], position={"x": 300, "y": 200})
+    page.wait_for_selector(".bite-toast:has-text('being saved')")
+    assert page.locator(".bite-q-edit").count() == 0
     page.evaluate("fail()")
     page.wait_for_selector(".bite-toast:has-text('late failure')")
-    page.click(".bite-prev")
-    assert page.locator("figcaption textarea").count() == 0
-    page.dblclick("section.on figcaption.on")
-    assert page.locator("section.on figcaption.on textarea").count() == 1
+    assert page.input_value("section.on figcaption.on textarea") == "A long rewrite." and page.evaluate("location.hash") == "#c/a"
+
+
+def test_a_caption_of_a_file_with_windows_line_ends_can_be_edited(home):
+    write(home, EDITED)
+    file = home / "t.bite/bite.html"
+    file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
+    build(home)
+    source = html_module.unescape(re.search(r'data-src="0" data-source="(.*?)"', (home / "t.bite/index.html").read_text()).group(1))
+    run, edit = edit_caption(home, 0, source, "New.")
+    _, err = run.communicate(edit)
+    assert run.returncode == 0, err
 
 
 def test_copy_of_display_math_gives_double_dollars(home, browse):
@@ -980,7 +998,7 @@ def test_labels_follow_an_svg_that_the_scene_itself_makes_smaller(home, browse):
                          "section.querySelector('.side').innerHTML = '<p style=\"width:400px\">side</p>';" + OFF + "beat('A'); beat('B');",
                          stage='<svg class="stage" viewBox="0 0 640 400"></svg><div class="side"></div>'))
     page = browse()
-    assert page.evaluate("off()") < 1
+    page.wait_for_function("off() < 1")  # the label follows on the next frame
 
 
 @pytest.mark.parametrize("tween", ["{ scale: .5, x: 200 }", "{ rotation: 30 }", "{ attr: { viewBox: '100 50 320 200' } }"])
@@ -1348,7 +1366,7 @@ def test_a_question_names_the_text_or_the_kind_of_thing_clicked(home, browse):
         page.wait_for_timeout(5)  # an id is the time in ms
         box = page.locator(at).bounding_box()
         ask_at(page, box["x"] + 3, box["y"] + box["height"] / 2, said)
-    assert [(q["target"], q["text"]) for q in stored(page)] == [("svg", "empty"), ("rect", "rect"), ("0.50", "0.50"), ("c", "c")]
+    assert [(q["target"].partition(" at (")[0], q["text"]) for q in stored(page)] == [("svg", "empty"), ("rect", "rect"), ("0.50", "0.50"), ("c", "c")]
 
 
 def test_cmd_click_asks_and_cancel_delete_and_the_corner_x_take_a_question_away(home, browse):
@@ -1369,16 +1387,14 @@ def test_cmd_click_asks_and_cancel_delete_and_the_corner_x_take_a_question_away(
     page.mouse.click(400, 300)  # not asking now: a click on the picture adds nothing
     assert page.locator(".bite-q").count() == 1
     page.click(".bite-q")
-    assert page.inner_text(".bite-q-no") == "Delete" and page.input_value(".bite-q-edit textarea") == "first"
+    assert page.input_value(".bite-q-edit textarea") == "first"
     page.fill(".bite-q-edit textarea", "second")
     page.keyboard.press("Meta+Enter")
     assert [q["text"] for q in stored(page)] == ["second"]
     page.click(".bite-q")
-    page.click(".bite-q-no")
-    assert stored(page) == [] and page.locator(".bite-q").count() == 0
-    cmd_click()
     page.fill(".bite-q-edit textarea", "third")
-    page.click(".bite-q-ok")
+    page.click(".bite-q-no")  # the draft stays as it was
+    assert [q["text"] for q in stored(page)] == ["second"] and page.locator(".bite-q-edit").count() == 0
     page.click(".bite-q-x")
     assert stored(page) == [] and page.locator(".bite-q, .bite-q-edit").count() == 0
 
@@ -1412,14 +1428,14 @@ def test_send_moves_every_draft_to_sent_and_a_sent_mark_waits_until_it_is_resolv
     page.wait_for_timeout(5)
     ask_at(page, 600, 300, "b")
     page.click(".bite-send")
-    page.wait_for_selector(".bite-toast:has-text('Sent 2 questions')")
+    page.wait_for_selector(".bite-toast:has-text('Sent 2 to the agent')")
     assert [q["text"] for q in stored(page, "sent")] == ["a", "b"] and stored(page) == []
     assert page.locator(".bite-q.on.sent").count() == 2 and page.locator(".bite-q.sent .bite-q-x").count() == 0
     page.click(".bite-ask")
     page.click(".bite-q.sent >> nth=0")  # read only: no editor
     assert page.locator(".bite-q-edit").count() == 0
     page.click(".bite-send")
-    page.wait_for_selector(".bite-toast:has-text('No questions to send')")
+    page.wait_for_selector(".bite-toast:has-text('Nothing to send')")
     first = stored(page, "sent")[0]["id"]
     page.evaluate(f"delete files.sent[{json.dumps(first)}]; bite.refreshQuestions()")  # what the app does after bites resolve
     page.wait_for_function("document.querySelectorAll('.bite-q.sent').length === 1")
@@ -1461,6 +1477,538 @@ def test_the_keys_list_shows_every_key_and_changes_them(home, browse):
     assert app.inner_text(".bite-keys-row:has-text('Reopen Closed Tab') .bite-chip") == "⇧⌘Y"
 
 
+# ---------------------------------------------------------------- a card in a chat
+
+@pytest.fixture
+def agent(home):
+    """An agent's MCP session with `bites mcp`, on its real stdio."""
+    env = {"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    run = subprocess.Popen([CLI, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+    ids = iter(range(1, 1000))
+
+    def say(method, params, **more):
+        run.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method, "params": params, **more}) + "\n")
+        run.stdin.flush()
+
+    def request(method, **params):
+        say(method, params, id=(n := next(ids)))
+        while (answer := json.loads(run.stdout.readline())).get("id") != n:
+            pass
+        return answer.get("result", answer)
+
+    def tool(name, **arguments):
+        """(whether it worked, its text, its pictures)"""
+        r = request("tools/call", name=name, arguments=arguments)
+        return (not r.get("isError"), "\n".join(c["text"] for c in r["content"] if c["type"] == "text"),
+                [Image.open(io.BytesIO(base64.b64decode(c["data"]))) for c in r["content"] if c["type"] == "image"])
+
+    request("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "test", "version": "0"})
+    say("notifications/initialized", {})
+    tool.request = request
+    tool.card = lambda: request("resources/read", uri="ui://bites/card")["contents"][0]
+    yield tool
+    run.stdin.close()
+    assert run.wait(timeout=20) == 0  # it ends with its session
+
+
+SOFTMAX = (EXAMPLES / "softmax.bite/bite.html").read_text()
+
+# A chat as T3 Code 0.1.16 is one: the card's sandbox and content policy, its size limits, and the answers it gives.
+CHAT_HOST = r"""([card, args, width, limit]) => {
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
+  document.body.style.margin = 0;
+  const f = document.createElement('iframe');
+  Object.assign(f.style, { border: 0, display: 'block', width: width + 'px', height: '320px' });
+  f.sandbox = 'allow-scripts allow-forms';
+  f.srcdoc = card.replace(/<!doctype html>/i, d => d + '<meta http-equiv="Content-Security-Policy" content="' + policy + '">');
+  window.loads = 0; window.messages = []; window.declines = false; window.answerAfter = 0;
+  const platform = limit === 420 ? 'mobile' : 'web';
+  let now = 'inline';
+  f.onload = () => loads++;
+  const say = m => f.contentWindow.postMessage({ jsonrpc: '2.0', ...m }, '*');
+  const box = mode => (mode === 'inline' ? { width, maxHeight: limit } : { width: innerWidth, height: innerHeight });
+  // Both change the frame. The web keeps the page, and a phone gives the new place a new page.
+  const change = mode => {
+    now = mode;
+    const full = mode === 'fullscreen';
+    Object.assign(f.style, { width: full ? '100vw' : width + 'px', height: full ? '100vh' : f.style.height });
+    if (platform === 'mobile') f.srcdoc += ' ';
+    else say({ method: 'ui/notifications/host-context-changed', params: { displayMode: mode, containerDimensions: box(mode) } });
+  };
+  addEventListener('message', async ({ source, data: { id, method, params } }) => {
+    if (source !== f.contentWindow) return;
+    if (method === 'ui/initialize') say({ id, result: { hostContext: { platform, displayMode: now, containerDimensions: box(now) } } });
+    if (method === 'ui/notifications/initialized') say({ method: 'ui/notifications/tool-input', params: { arguments: args } });
+    if (method === 'ui/notifications/size-changed') f.style.height = params.height + 'px';
+    if (method === 'ui/message') {
+      if (platform === 'web' && now === 'fullscreen') change('inline');
+      await new Promise(r => setTimeout(r, answerAfter));
+      if (declines) return say({ id, error: { code: -32000, message: 'Declined by the user.' } });
+      messages.push(params.content[0].text);
+      say({ id, result: {} });
+    }
+    if (method === 'ui/request-display-mode') {
+      say({ id, result: { mode: params.mode } });
+      change(params.mode);
+    }
+  });
+  document.body.append(f);
+}"""
+LAPTOP, PHONE = (728, 2000), (360, 420)
+
+
+@pytest.fixture
+def chat(browse, agent):
+    """Shows a bite in a chat, and gives the chat's page and the bite's page. An error in either fails the test."""
+    errors = []
+
+    def shown(slug, screen=LAPTOP, window=(1280, 800), args=None, **beat):
+        ok, text, _ = agent("show", slug=slug, screen="phone" if screen == PHONE else "laptop", **beat)
+        assert ok, text
+        page = browse.browser.new_page(viewport={"width": window[0], "height": window[1]})
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: m.type in ("error", "warning") and errors.append(m.text))
+        page.evaluate(CHAT_HOST, [agent.card()["text"], args or {"slug": slug, "screen": "phone" if screen == PHONE else "laptop", **beat}, *screen])
+        return page
+
+    yield shown
+    assert not errors
+
+
+def bite_in(page, ready="window.bite?.ready"):
+    """The bite's own page in the card, once it is ready."""
+    for _ in range(200):
+        frame = page.frames[-1]
+        try:
+            if len(page.frames) == 3 and frame.evaluate(f"!!({ready})"):
+                return frame
+        except Exception:  # the card loads the page again
+            pass
+        page.wait_for_timeout(50)
+    raise AssertionError(f"the bite is not ready: {ready}")
+
+
+def at_beat(id): return f"window.bite?.ready && document.querySelector('.bite-title').textContent.startsWith({json.dumps(id)})"
+
+
+def test_an_agent_makes_edits_and_shows_a_bite_over_mcp(home, agent):
+    ok, text, [picture] = agent("create", slug="softmax", html=SOFTMAX)
+    assert ok and "built bite://softmax" in text and "laptop | 3 of 3" in text
+    # Three beats of a 728 x 600 card side by side, not of a 1280 x 800 window.
+    assert picture.width == pytest.approx(3 * 480 * 728 / 600 + 2 * 8, abs=3)
+    assert not agent("create", slug="softmax", html=SOFTMAX)[0] and not agent("create", slug="../up", html=SOFTMAX)[0]
+    assert not (home.parent / "up.bite").exists()
+    source = home / "softmax.bite/bite.html"
+    ok, text, _ = agent("edit", slug="softmax", edits=[{"old": "A model gives", "new": "The model gives"}, {"old": "no such text", "new": ""}])
+    assert not ok and "0 times" in text and source.read_text() == SOFTMAX
+    ok, text, _ = agent("edit", slug="softmax", edits=[{"old": "A model gives", "new": "The model gives"}])
+    assert ok and "1 of 3" in text
+    ok, text, _ = agent("edit", slug="softmax", edits=[], screen="phone")
+    assert not ok and "too big for the stage" in text  # the code beside the bars has no room on a phone
+    ok, text, _ = agent("show", slug="softmax", screen="phone")
+    assert not ok and "has not passed the build for a phone" in text
+    assert "no beat" in agent("show", slug="softmax", beat="softmax/nope")[1] and "softmax/scores" in agent("show", slug="softmax", beat="softmax/nope")[1]
+    assert agent("show", slug="softmax", beat="softmax/normalize")[0]
+    card = agent.card()
+    assert card["mimeType"] == "text/html;profile=mcp-app" and "The model gives" in card["text"]
+    ok, text, _ = agent("edit", slug="softmax", edits=[{"old": "const total =", "new": "const total = nope +"}])
+    assert not ok and "nope" in text
+    ok, text, _ = agent("show", slug="softmax")  # the page is older than its source
+    assert not ok and "has not passed the build for a laptop" in text
+
+
+def test_a_bite_built_for_the_app_is_shown_only_after_the_build_for_a_card(home, agent):
+    example(home, "softmax")
+    ok, text, _ = agent("show", slug="softmax")
+    assert not ok and "has not passed the build for a laptop" in text
+    assert agent("edit", slug="softmax", edits=[])[0] and agent("show", slug="softmax")[0]
+
+
+def test_the_show_tool_names_the_card_and_changes_nothing(agent):
+    tools = {t["name"]: t for t in agent.request("tools/list")["tools"]}
+    assert set(tools) == {"create", "edit", "show"}
+    assert tools["show"]["_meta"]["ui"]["resourceUri"] == "ui://bites/card" and tools["show"]["annotations"]["readOnlyHint"] is True
+    assert all("annotations" not in tools[n] or not tools[n]["annotations"].get("readOnlyHint") for n in ("create", "edit"))
+
+
+@pytest.mark.parametrize("name, screen, size", [(n, LAPTOP, [728, 600]) for n in BEATS] + [(n, PHONE, [360, 420]) for n in BEATS if n != "softmax"])  # its code does not fit a phone
+def test_every_tool_draws_in_a_card_on_either_screen(home, agent, chat, name, screen, size):
+    ok, text, _ = agent("create", slug=name, screen="phone" if screen == PHONE else "laptop", html=(EXAMPLES / f"{name}.bite/bite.html").read_text())
+    assert ok, text
+    page = chat(name, screen)
+    frame = bite_in(page)
+    assert frame.evaluate("[innerWidth, innerHeight]") == size
+    assert frame.evaluate("document.documentElement.classList.contains('portrait')") is (screen == PHONE)
+    page.wait_for_timeout(300)
+    stage = frame.evaluate("(() => { const b = document.querySelector('section.on .bite-stage-area').getBoundingClientRect(); return [b.x, b.y, b.right, b.bottom]; })()")
+    assert ink(shot(page).crop([round(v) for v in stage])) > 300
+    for beat in range(len(BEATS[name]) - 1):
+        frame.click(".bite-next")
+    assert frame.inner_text(".bite-title :last-child") == f"{len(BEATS[name])}/{len(BEATS[name])}"
+    assert page.evaluate("loads") == 1
+
+
+def test_a_card_opens_at_its_beat_and_sends_questions_and_caption_edits_as_one_message(home, agent, chat):
+    agent("create", slug="softmax", html=SOFTMAX)
+    page = chat("softmax", beat="softmax/exponentiate")
+    frame = bite_in(page, at_beat("Softmax · Exponentiate"))
+    assert frame.locator(".bite-link, .bite-keys-open").count() == 0
+    frame.click(".bite-send")
+    frame.wait_for_selector(".bite-toast:has-text('Nothing to send')")
+    frame.click(".bite-ask")
+    frame.click("svg.stage", position={"x": 100, "y": 100})
+    frame.fill(".bite-q-edit textarea", "Why e?")
+    frame.click(".bite-q-ok")
+    frame.click(".bite-ask")
+    was = frame.evaluate("document.querySelector('figcaption.on').dataset.source")
+    frame.click(".bite-edit")
+    frame.fill(".bite-cap-edit", "A new $\\textcolor{score}{s}$ caption </script>.")
+    frame.click(".bite-cap-row .bite-q-ok")
+    frame = bite_in(page, "window.bite?.ready && document.querySelector('figcaption.on .katex') && document.querySelector('figcaption.on').textContent.startsWith('A new')")
+    assert "Exponentiate" in frame.inner_text(".bite-title") and frame.locator(".bite-q.on").count() == 1
+    page.evaluate("window.declines = true")
+    frame.click(".bite-send")
+    frame.wait_for_selector(".bite-toast:has-text('Declined by the user.')")
+    assert page.evaluate("messages") == [] and frame.locator(".bite-q.sent").count() == 0
+    page.evaluate("window.declines = false")
+    frame.click(".bite-send")
+    frame.wait_for_selector(".bite-q.on.sent")
+    [message] = page.evaluate("messages")
+    assert message.startswith("About the bite softmax\n\n1. At softmax/exponentiate, on ") and "Why e?" in message
+    picture = re.search(r"% down the picture above the bar, in landscape \((/.*?\.png)\):\n", message).group(1)
+    assert Image.open(picture).size == (728, 600) and picture.endswith("laptop/softmax exponentiate.png")
+    [now] = (home / "softmax.bite/.build/shots/laptop").glob("*exponentiate.png")
+    now.write_bytes(b"the picture of a later build")
+    assert Image.open(picture).size == (728, 600)
+    assert f"2. Change the caption at softmax/exponentiate from:\n{was}\nto:\nA new $\\textcolor{{score}}{{s}}$ caption </script>." in message
+    assert was in (home / "softmax.bite/bite.html").read_text()  # the text to replace is as it is in the file
+    frame.wait_for_selector(".bite-toast:has-text('Sent 2 to the agent')")
+    frame.click(".bite-send")
+    frame.wait_for_selector(".bite-toast:has-text('Nothing to send')")
+    frame.click(".bite-edit")  # saved again as it was sent: the card keeps showing it, and there is nothing to send
+    frame.click(".bite-cap-row .bite-q-ok")
+    frame = bite_in(page, "window.bite?.ready && !document.querySelector('figcaption textarea') && document.querySelector('figcaption.on').textContent.startsWith('A new')")
+    frame.click(".bite-send")
+    frame.wait_for_selector(".bite-toast:has-text('Nothing to send')")
+    assert page.evaluate("[messages.length, loads]") == [1, 1]
+
+
+def test_a_bad_caption_edit_stays_in_its_editor_and_an_edit_undone_is_not_sent(home, agent, chat):
+    agent("create", slug="softmax", html=SOFTMAX)
+    page = chat("softmax")
+    frame = bite_in(page)
+    was = frame.evaluate("document.querySelector('figcaption.on').dataset.source")
+    frame.click(".bite-edit")
+    for bad in ("A $\\frac{1$ typo", "A stray $ sign", "A <section>block</section>"):
+        frame.fill(".bite-cap-edit", bad)
+        frame.click(".bite-cap-row .bite-q-ok")
+        page.wait_for_timeout(100)
+        assert frame.input_value(".bite-cap-edit") == bad
+    frame.fill(".bite-cap-edit", "Changed.")
+    frame.click(".bite-cap-row .bite-q-ok")
+    frame = bite_in(page, "window.bite?.ready && document.querySelector('figcaption.on').textContent === 'Changed.'")
+    frame.click(".bite-edit")
+    frame.fill(".bite-cap-edit", was)
+    frame.click(".bite-cap-row .bite-q-ok")
+    frame = bite_in(page, "window.bite?.ready && document.querySelector('figcaption.on').textContent !== 'Changed.' && !document.querySelector('figcaption textarea')")
+    frame.click(".bite-send")
+    frame.wait_for_selector(".bite-toast:has-text('Nothing to send')")
+
+
+def question(frame, text, at="svg.stage"):
+    frame.click(".bite-ask")
+    frame.click(at, position={"x": 60, "y": 60})
+    frame.fill(".bite-q-edit textarea", text)
+    frame.click(".bite-q-ok")
+    frame.wait_for_selector(".bite-q-edit", state="detached")
+
+
+def sized(id, w, h): return f"{at_beat(id)} && innerWidth === {w} && innerHeight === {h}"
+
+
+def test_full_screen_and_back_fits_the_page_again_and_keeps_the_beat_and_the_drafts(home, agent, chat):
+    agent("create", slug="descent", html=(EXAMPLES / "descent.bite/bite.html").read_text())
+    page = chat("descent")
+    frame = bite_in(page)
+    frame.click(".bite-next")
+    question(frame, "here", ".stage")
+    for size in ([1280, 800], [728, 600]):
+        frame.click(".bite-full")
+        page.wait_for_timeout(400)  # a page loads again 250 ms after its size changed
+        frame = bite_in(page, f"{sized('Descent · Step', *size)} && document.querySelector('canvas')")
+        assert frame.evaluate("document.querySelector('canvas').offsetWidth === document.querySelector('.stage').clientWidth")
+        assert frame.locator(".bite-q.on").count() == 1
+    assert page.evaluate("loads") == 1
+
+
+def test_on_a_phone_full_screen_waits_until_the_drafts_are_sent(home, agent, chat):
+    agent("create", slug="sigmoid", screen="phone", html=(EXAMPLES / "sigmoid.bite/bite.html").read_text())
+    page = chat("sigmoid", PHONE, window=(390, 750))
+    frame = bite_in(page)
+    question(frame, "here", ".stage")
+    frame.click(".bite-full")
+    frame.wait_for_selector(".bite-toast:has-text('Send first')")
+    assert page.evaluate("loads") == 1 and frame.locator(".bite-q.on:not(.sent)").count() == 1
+    frame.click(".bite-send")
+    frame.wait_for_selector(".bite-q.on.sent")
+    assert "% down the whole scrolled page above the bar, in portrait, and the picture shows only its first screen (" in page.evaluate("messages[0]")
+    frame.click(".bite-full")
+    bite_in(page, "window.bite?.ready && innerWidth === 390 && innerHeight === 750")
+    assert page.evaluate("loads") == 2
+
+
+@pytest.mark.parametrize("declines, says, sent", [(False, "Sent 1 to the agent", 1), (True, "Declined by the user.", 0)])
+def test_a_send_from_full_screen_shows_how_it_ended_in_the_page_that_replaced_it(home, agent, chat, declines, says, sent):
+    agent("create", slug="softmax", html=SOFTMAX)
+    page = chat("softmax")
+    bite_in(page).click(".bite-full")
+    page.wait_for_timeout(400)
+    frame = bite_in(page, "window.bite?.ready && innerWidth === 1280")
+    question(frame, "Why e?")
+    page.evaluate(f"window.answerAfter = 2500; window.declines = {json.dumps(declines)}")
+    frame.click(".bite-send")
+    page.wait_for_timeout(400)
+    frame = bite_in(page, "window.bite?.ready && innerWidth === 728")
+    frame.click(".bite-q.on")
+    frame.fill(".bite-q-edit textarea", "Why e, then?")
+    frame.click(".bite-q.on .bite-q-x")
+    frame.wait_for_selector(".bite-toast:has-text('no answer yet')")
+    assert frame.input_value(".bite-q-edit textarea") == "Why e, then?"
+    frame.click(".bite-q-no")
+    page.wait_for_timeout(2500)
+    frame = bite_in(page, f"document.querySelector('.bite-toast')?.textContent.includes({json.dumps(says)})")
+    assert frame.locator(".bite-q.on.sent").count() == sent and frame.locator(".bite-q.on:not(.sent)").count() == 1 - sent
+    assert page.evaluate("messages.length") == sent
+
+
+def test_text_being_typed_outlives_a_change_of_the_cards_size(home, agent, chat):
+    agent("create", slug="softmax", html=SOFTMAX)
+    page = chat("softmax")
+    frame = bite_in(page)
+    frame.click(".bite-ask")
+    frame.click("svg.stage", position={"x": 60, "y": 60})
+    frame.fill(".bite-q-edit textarea", "half a quest")
+    page.evaluate("document.querySelector('iframe').style.width = '700px'")
+    page.wait_for_timeout(700)
+    assert frame.input_value(".bite-q-edit textarea") == "half a quest"
+    frame.click(".bite-q-ok")
+    frame.wait_for_selector(".bite-q-edit", state="detached")
+    page.wait_for_timeout(400)
+    frame = bite_in(page, "window.bite?.ready && innerWidth === 700")
+    assert frame.locator(".bite-q.on").count() == 1
+
+
+@pytest.mark.parametrize("screen, window", [(PHONE, (390, 750)), (LAPTOP, (1280, 800))])
+def test_every_button_of_an_editor_is_on_the_screen_without_a_scroll(home, agent, chat, screen, window):
+    agent("create", slug="sigmoid", screen="phone" if screen == PHONE else "laptop", html=(EXAMPLES / "sigmoid.bite/bite.html").read_text())
+    page = chat("sigmoid", screen, window=window)
+    inside = "[...document.querySelectorAll('.bite-q-row button, .bite-q-edit textarea, .bite-cap-edit')].map(n => n.getBoundingClientRect()).map(r => r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight)"
+    for full in (False, True):
+        frame = bite_in(page)
+        if full:
+            frame.click(".bite-full")
+            page.wait_for_timeout(400)
+            frame = bite_in(page, f"window.bite?.ready && innerWidth === {window[0]}")
+        frame.click(".bite-edit")
+        assert frame.evaluate(inside) == [True] * 3
+        frame.click(".bite-cap-row .bite-q-no")
+        frame.click(".bite-ask")
+        frame.click(".stage", position={"x": 60, "y": 60})
+        assert frame.evaluate(inside) == [True] * 3
+        frame.click(".bite-q-no")
+        frame.click(".bite-ask")
+
+
+def test_a_question_names_the_same_spot_of_an_svg_in_the_text_and_in_full_screen(home, agent, chat):
+    agent("create", slug="softmax", html=SOFTMAX)
+    page = chat("softmax", window=(1512, 860))
+    for width in (728, 1512):
+        frame = bite_in(page, f"window.bite?.ready && innerWidth === {width}")
+        frame.click(".bite-ask")
+        frame.locator("svg.stage rect").nth(2).click()
+        frame.fill(".bite-q-edit textarea", str(width))
+        frame.click(".bite-q-ok")
+        frame.click(".bite-ask")
+        middle = frame.evaluate("(() => { const b = document.querySelectorAll('svg.stage rect')[2].getBBox(); return [b.x + b.width / 2, b.y + b.height / 2]; })()")
+        if width == 728:
+            frame.click(".bite-full")
+            page.wait_for_timeout(400)
+    frame.click(".bite-send")
+    page.wait_for_function("messages.length === 1")
+    spots = re.findall(r'on "rect at \((.*?), (.*?)\) in its svg, viewBox 0 0 640 400"', page.evaluate("messages[0]"))
+    assert len(spots) == 2
+    for spot in spots:
+        assert [float(v) for v in spot] == pytest.approx(middle, abs=2)
+
+
+def test_a_wide_formula_in_a_caption_is_whole_on_a_laptop_and_scrolls_by_itself_on_a_phone(home, agent, chat):
+    wide = (r"The gradient compares the predicted share of each token with the token that came. It is the mean over the step. "
+            r"$$\frac{\partial \mathcal{L}}{\partial W} = \frac{1}{T}\sum_{t=1}^{T} (p_t - y_t)\, x_t^\top = \frac{1}{T}(P - Y)^\top X + \lambda W$$ The last term keeps the weights small.")
+    ok, text, _ = agent("create", slug="t", html="<title>t</title>" + captions(wide))
+    assert ok, text
+    box = lambda s: f"(() => {{ const r = document.querySelector('{s}').getBoundingClientRect(); return [r.left, r.right]; }})()"
+    frame = bite_in(chat("t"))
+    outer = frame.evaluate(box(".bite-captions"))
+    parts = frame.evaluate("[...document.querySelectorAll('figcaption.on .katex-display .katex-base')].map(n => n.getBoundingClientRect()).map(r => [r.left, r.right])")
+    assert parts and all(outer[0] - 1 <= l and r <= outer[1] + 1 for l, r in parts)  # 1: scrollWidth, which the fit reads, is a whole number
+    ok, text, _ = agent("edit", slug="t", edits=[], screen="phone")
+    assert ok, text
+    frame = bite_in(chat("t", PHONE, window=(390, 750)))
+    assert frame.evaluate("(() => { const s = document.querySelector('section.on'), d = s.querySelector('.katex-display'); return [s.scrollWidth <= s.clientWidth, d.scrollWidth > d.clientWidth]; })()") == [True, True]
+
+
+@pytest.mark.parametrize("text", ["The model gives each token a score $s_i$", r"The loss is $$\mathcal{L} = -\sum_i y_i \log p_i$$", r"Then $\hat{V}_{T}$", r"$$\boxed{x}$$"])
+def test_a_short_caption_that_ends_in_a_formula_keeps_its_size_and_does_not_scroll(home, agent, chat, text):
+    for screen, name, window in ((LAPTOP, "laptop", (1280, 800)), (PHONE, "phone", (390, 750))):
+        ok, said, _ = agent("edit", slug="t", edits=[], screen=name) if name == "phone" else agent("create", slug="t", html="<title>t</title>" + captions(text))
+        assert ok, said
+        frame = bite_in(chat("t", screen, window=window))
+        assert frame.evaluate("document.querySelector('figcaption.on').style.fontSize") == ""
+        assert frame.evaluate("[...document.querySelectorAll('figcaption.on .katex-display')].every(n => n.scrollWidth <= n.clientWidth)")
+
+
+def test_a_mark_in_the_corner_of_a_phone_adds_no_room_to_scroll(home, agent, chat):
+    agent("create", slug="sigmoid", screen="phone", html=(EXAMPLES / "sigmoid.bite/bite.html").read_text())
+    page = chat("sigmoid", PHONE, window=(390, 750))
+    frame = bite_in(page)
+    size = "[document.querySelector('section.on').scrollWidth, document.querySelector('section.on').scrollHeight]"
+    before = frame.evaluate(size)
+    frame.click(".bite-ask")
+    page.mouse.click(357, 380)
+    frame.fill(".bite-q-edit textarea", "corner")
+    frame.click(".bite-q-ok")
+    assert frame.locator(".bite-q.on").count() == 1 and frame.evaluate(size) == before
+
+
+def test_a_long_beat_list_starts_inside_a_phone_card(home, agent, chat):
+    agent("create", slug="t", screen="phone", html="<title>t</title>" + captions(*["Short."] * 14))
+    frame = bite_in(chat("t", PHONE, window=(390, 750)))
+    frame.click(".bite-title")
+    assert frame.evaluate("document.querySelector('.bite-jump.on').getBoundingClientRect().top") >= 0
+
+
+def test_an_open_editor_keeps_its_text_until_the_reader_ends_it(home, agent, chat):
+    agent("create", slug="sigmoid", screen="phone", html=(EXAMPLES / "sigmoid.bite/bite.html").read_text())
+    page = chat("sigmoid", PHONE, window=(390, 750))
+    frame = bite_in(page)
+    frame.click(".bite-edit")
+    frame.fill(".bite-cap-edit", "Typed")
+    frame.click(".bite-full")
+    frame.wait_for_selector(".bite-toast:has-text('Submit or cancel')")
+    frame.press(".bite-cap-row .bite-q-no", "Tab")
+    frame.evaluate("document.querySelector('.bite-cap-row .bite-q-ok').dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }))")  # no step to the next beat
+    frame.click(".bite-ask")
+    frame.click(".stage", position={"x": 60, "y": 60})
+    assert frame.locator(".bite-q-edit").count() == 0
+    assert page.evaluate("loads") == 1 and frame.input_value(".bite-cap-edit") == "Typed"
+
+
+def test_a_question_being_typed_keeps_the_caption_editor_closed(home, agent, chat):
+    agent("create", slug="softmax", html=SOFTMAX)
+    frame = bite_in(chat("softmax"))
+    frame.click(".bite-ask")
+    frame.click("svg.stage", position={"x": 60, "y": 60})
+    frame.fill(".bite-q-edit textarea", "half")
+    for way in (".bite-edit", ".bite-send", ".bite-next", ".bite-full"):
+        frame.click(way)
+        frame.wait_for_selector(".bite-toast:has-text('Submit or cancel')")
+        frame.evaluate("document.querySelector('.bite-toast').remove()")
+    frame.click("svg.stage", position={"x": 60, "y": 10})  # a second pin
+    assert frame.locator(".bite-cap-edit").count() == 0 and frame.input_value(".bite-q-edit textarea") == "half"
+    assert "Scores" in frame.inner_text(".bite-title")
+    frame.click(".bite-q-ok")
+    frame.wait_for_selector(".bite-q-edit", state="detached")
+    frame.click(".bite-ask")
+    frame.click(".bite-edit")
+    frame.fill(".bite-cap-edit", "Typed")
+    frame.click(".bite-q.on")  # a pinned question does not open over the caption
+    assert frame.locator(".bite-q-edit").count() == 0 and frame.input_value(".bite-cap-edit") == "Typed"
+
+
+def test_an_edited_caption_shows_only_the_words_for_its_screen(home, agent, chat):
+    agent("create", slug="t", html="<title>t</title>" + captions("Short."))
+    page = chat("t")
+    frame = bite_in(page)
+    frame.click(".bite-edit")
+    frame.fill(".bite-cap-edit", '<span data-for="portrait">Tall</span><span data-for="landscape">Wide</span> now')
+    frame.click(".bite-cap-row .bite-q-ok")
+    bite_in(page, "window.bite?.ready && document.querySelector('figcaption.on').textContent === 'Wide now'")
+
+
+def test_two_screens_with_different_beats_are_refused(home, agent):
+    part = lambda screen, name: f'<section data-for="{screen}" data-concept="{name}"><svg class="stage" viewBox="0 0 640 400"><circle cx="320" cy="200" r="150"/></svg><figcaption data-beat="A">a</figcaption></section>'
+    ok, text, _ = agent("create", slug="t", html="<title>t</title>" + part("landscape", "L") + part("portrait", "P"))
+    assert ok, text
+    ok, text, _ = agent("edit", slug="t", edits=[], screen="phone")
+    assert not ok and "the beats differ: laptop has l/a, phone has p/a" in text
+    assert agent("show", slug="t", beat="l/a")[0]
+
+
+def test_a_page_the_build_did_not_write_is_not_shown(home, agent):
+    agent("create", slug="softmax", html=SOFTMAX)
+    with open(home / "softmax.bite/index.html", "a") as page:
+        page.write("<!-- later -->")
+    assert "has not passed" in agent("show", slug="softmax")[1]
+
+
+def test_a_page_built_by_another_runtime_has_to_pass_for_the_card_again(home, agent, tmp_path):
+    agent("create", slug="sigmoid", html=(EXAMPLES / "sigmoid.bite/bite.html").read_text())
+    build(home, "sigmoid")
+    assert agent("show", slug="sigmoid")[0]  # the same page: the app's build takes nothing away
+    there = tmp_path / "newer"
+    for part in ("bites", "runtime"):
+        shutil.copytree(EXAMPLES.parent / part, there / part, ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
+    shutil.copy(EXAMPLES.parent / "uv.lock", there)
+    with open(there / "runtime/bite.css", "a") as css:
+        css.write("\n.newer { top: 0; }\n")
+    subprocess.run([sys.executable, "-c", "from bites.cli import main; main()", "build", "sigmoid"], cwd=there, check=True,
+                   env={"BITES_HOME": str(home), "HOME": str(Path.home()), "PATH": "/usr/bin:/bin"})
+    assert ".newer" in (home / "sigmoid.bite/index.html").read_text()
+    ok, text, _ = agent("show", slug="sigmoid")
+    assert not ok and "has not passed the build for a laptop" in text
+
+
+def test_a_show_waits_for_the_build_that_is_running(home, agent):
+    agent("create", slug="softmax", html=SOFTMAX)
+    answer = queue.Queue()
+    with open(home / "softmax.bite/.build/lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        threading.Thread(target=lambda: answer.put(agent("show", slug="softmax")), daemon=True).start()
+        with pytest.raises(queue.Empty):
+            answer.get(timeout=1)
+    assert answer.get(timeout=10)[0]
+
+
+def test_a_card_too_big_for_the_chat_is_refused(home, agent):
+    ok, text, _ = agent("create", slug="t", html="<title>t</title>" + captions("Short.") + f"<!-- {'x' * 5 * 2**20} -->")
+    assert ok, text
+    ok, text, _ = agent("show", slug="t")
+    assert not ok and "at most 5 MB" in text
+
+
+@pytest.mark.parametrize("args", [{"slug": "sigmoid"}, {"slug": "softmax", "screen": "phone"}])
+def test_a_card_that_holds_another_bite_says_so(home, agent, chat, args):
+    agent("create", slug="softmax", html=SOFTMAX)
+    page = chat("softmax", args=args)
+    page.wait_for_function("loads === 1")
+    page.frames[1].wait_for_selector(f"text=Ask the agent to show {args['slug']} again")
+    assert page.locator("iframe").count() == 1 and len(page.frames) == 2
+
+
+def test_a_caption_is_held_to_11px_on_the_screen_it_is_for(home, agent):
+    source = "<title>t</title>" + captions(WORDS * 27)
+    ok, text, _ = agent("create", slug="t", html=source)
+    assert not ok and "font to fit a landscape window" in text
+    build(home)  # the same caption is fine in the bigger window of Bites.app
+
+
+def test_a_page_has_only_the_libraries_its_bite_names(home, browse):
+    for name, has in (("softmax", ["d3"]), ("rotation", ["THREE"]), ("descent", ["p5"]), ("sigmoid", [])):
+        example(home, name)
+        page = browse(name)
+        assert page.evaluate("['d3', 'THREE', 'p5'].filter(n => window[n])") == has
+
+
 def sent(bite: Path, **q) -> dict:
     """A question as Bites.app leaves it after send."""
     q = {"id": "k9", "beat": "softmax/exponentiate", "orientation": "landscape", "x": 0.5, "y": 0.25, "target": "$e^{s_i}$", "text": "Why e?", **q}
@@ -1491,6 +2039,22 @@ def test_listen_prints_every_sent_question_once_and_keeps_listening(home):
     sent(bite, id="m2", text="And the sum?", orientation="portrait")
     nxt = listen.next()
     assert "Question m2" in nxt and str(bite / ".build/shots/portrait/softmax exponentiate.png") in nxt  # k9 is not printed again
+    assert listen.poll() is None
+    listen.kill()
+
+
+def test_listen_goes_on_after_a_bite_no_build_of_now_has_checked(home):
+    bite = example(home, "softmax")
+    file = bite / ".build/meta.json"
+    file.write_text(json.dumps({k: v for k, v in json.loads(file.read_text()).items() if k not in ("passed", "page")}))
+    sent(bite)
+    unbuilt = copy(home, "sigmoid")
+    sent(unbuilt, id="n0", beat="sigmoid/curve")
+    listen = listener(home)
+    for _ in range(2):
+        assert "(no picture of it)" in listen.next()
+        for _ in range(3):
+            listen.next()
     assert listen.poll() is None
     listen.kill()
 

@@ -6,7 +6,10 @@ import re
 from . import BiteError, blank
 
 HARNESS = {"bg": "#000000", "ink": "#ffffff", "grid": "#737373"}
-ORIENTATIONS = {"landscape": (1280, 800), "portrait": (450, 800)}  # checked at 16:10 and 9:16, the runtime fills any window
+ORIENTATIONS = ("landscape", "portrait")
+# The windows a build can check: two for Bites.app, which a build checks by default, and two for a card. The runtime fills any window.
+VIEWS = {"landscape": (1280, 800), "portrait": (450, 800),  # Bites.app, at 16:10 and 9:16
+         "laptop": (728, 600), "phone": (360, 420)}  # a card in T3 Code: its text column by card.html's HEIGHT, and its phone limit
 RESERVED = {*HARNESS, "np", "plt", "fig", "ax", "beat", "portrait", *keyword.kwlist, *dir(builtins)}  # a name is also a Python variable
 MIN_CONTRAST = 3  # WCAG 2.1, 1.4.11: graphics against what is next to them
 

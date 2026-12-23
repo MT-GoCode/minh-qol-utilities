@@ -11,8 +11,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import RUNTIME, BiteError, blank, code, colors, tikz
+from . import RUNTIME, BiteError, blank, built, code, colors, tikz
 from .check import check, grid
+from .colors import ORIENTATIONS
 
 # A block these patterns miss stays raw in the page, and the runtime fails on it.
 BLOCK = re.compile(r"""<script\b[^>]*\btype=["']?text/(tikz|mpl)\b[^>]*>(.*?)</script>"""
@@ -24,6 +25,9 @@ CONTENT = re.compile(r"""\bcontent=(["'])(.*?)\1""")
 CAPTION = re.compile(r"""(<figcaption\b(?:[^>"']|"[^"]*"|'[^']*')*)>(.*?)</figcaption>""", re.S)  # a ">" in a quoted value is not the tag's end
 # Where a "<figcaption" is text, not a caption.
 NOT_MARKUP = re.compile(r"<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->", re.S)
+# A library goes in the page when its global is named in the bite. A name in prose adds one for nothing, and a name
+# this misses fails the check.
+LIBRARIES = {name: re.compile(rf"\b{name}\b") for name in ("d3", "THREE", "p5")}
 SECTION = re.compile(r"<section\b.*?</section>", re.S | re.I)
 # A compiled block is good until its text, the colors, this package or a locked dependency changes.
 SALT = b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py"))) + (RUNTIME.parent / "uv.lock").read_bytes()
@@ -113,12 +117,18 @@ def _replace(path: Path, text: str) -> None:
     os.replace(part, path)
 
 
-def build(bite: Path, orientation: str = "landscape") -> str:
-    """Builds and checks both orientations, and draws a grid of the ones asked for."""
+def _vendor(src: str) -> str:
+    used = ["base", *(name.lower() for name, named in LIBRARIES.items() if named.search(src))]
+    return "\n".join((RUNTIME / f"vendor/dist/{f}.js").read_text() for f in used).replace("</script", "<\\/script")
+
+
+def build(bite: Path, show: tuple[str, ...] = ORIENTATIONS[:1], views: tuple[str, ...] = ORIENTATIONS) -> str:
+    """Builds the page, checks it in the views, and draws a grid of the ones to show."""
     t0 = time.time()
     if not re.fullmatch(r"[a-z0-9-]+", bite.stem):
         raise BiteError(f"'{bite.stem}' cannot be a bite:// link. A slug is lowercase letters, digits and dashes")
-    palette, src = colors.parse((bite / "bite.html").read_text())
+    raw = (bite / "bite.html").read_text()
+    palette, src = colors.parse(raw)
     src = _stamp(src)
     title = TITLE.search(src)
     if not title:
@@ -139,11 +149,11 @@ def build(bite: Path, orientation: str = "landscape") -> str:
              for m in blocks}
     # Reversed: of two equal blocks the first one is compiled, so an error names its line.
     fresh = {files[m.start()]: m for m in reversed(blocks) if not files[m.start()].exists()}
-    with ThreadPoolExecutor(max_workers=max(1, len(colors.ORIENTATIONS) * len(fresh))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, len(ORIENTATIONS) * len(fresh))) as pool:
         runs = {(file, o): pool.submit(COMPILERS[m.group(1)], m.group(2), line(m.start(2)), palette, o)
-                for file, m in fresh.items() for o in colors.ORIENTATIONS}
+                for file, m in fresh.items() for o in ORIENTATIONS}
         for file, m in fresh.items():
-            frames = {o: runs[file, o].result() for o in colors.ORIENTATIONS}
+            frames = {o: runs[file, o].result() for o in ORIENTATIONS}
             if len({tuple(n for n, _ in f) for f in frames.values()}) > 1:
                 raise BiteError(f"bite.html:{line(m.start(2))}: the beats differ between landscape and portrait")
             _replace(file, json.dumps(frames))
@@ -161,10 +171,10 @@ def build(bite: Path, orientation: str = "landscape") -> str:
     fill = {
         "head": title.group(),
         "palette_css": colors.css(palette),
-        "vendor_css": (RUNTIME / "vendor/vendor.css").read_text(),
+        "vendor_css": (RUNTIME / "vendor/dist/vendor.css").read_text(),
         "bite_css": (RUNTIME / "bite.css").read_text(),
         "code_css": code.css(),
-        "vendor_js": (RUNTIME / "vendor/vendor.js").read_text().replace("</script", "<\\/script"),
+        "vendor_js": _vendor(src),
         "bite_js": (RUNTIME / "bite.js").read_text(),
         "body": body,
     }
@@ -173,34 +183,39 @@ def build(bite: Path, orientation: str = "landscape") -> str:
     page = fill_in({**fill, "body": _keyed(body, fill_in({**fill, "body": ""}))})
     offset = fill_in({**fill, "body": "\0"}).split("\0")[0].count("\n")  # page line n is bite.html line n - offset
     index = bite / "index.html"
-    draft = bite / ".index.html"  # replaces the last good page only when every step passes, as the build's last write
+    draft = bite / ".index.html"  # replaces the last good page only when every step passes
     draft.write_text(page)
     try:
-        beats, changed = check(draft, offset, out)
-        status = _record(bite, out, beats, changed, orientation, title, tags,
-                         f"{len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached", t0)
+        beats, changed = check(draft, offset, out, views)
+        last, digest = built(bite), hashlib.sha256(page.encode()).hexdigest()
+        same = last.get("page") == digest
+        if same and last["beats"] != beats:
+            raise BiteError(f"the beats differ: {', '.join(last['passed'])} has {', '.join(last['beats'])}, {', '.join(views)} has {', '.join(beats)}")
+        status = _grid(bite, out, beats, changed, show, f"{len(fresh)} blocks compiled, {len(blocks) - len(fresh)} cached", t0)
         os.replace(draft, index)
     finally:
         draft.unlink(missing_ok=True)
+    # The last write: it says what index.html is, so it never describes a page that is not there yet.
+    _replace(out / "meta.json", json.dumps({
+        "title": html.unescape(title.group(1).strip()),
+        "tags": [t.strip() for t in html.unescape(tags).split(",") if t.strip()],
+        "beats": beats,
+        "source": hashlib.sha256(raw.encode()).hexdigest(),
+        "page": digest,
+        "passed": sorted({*views, *(last["passed"] if same else [])}),  # every view this very page passed the check in
+        "built": time.time(),
+    }, indent=1))
     return status
 
 
-def _record(bite: Path, out: Path, beats: list[str], changed: dict, orientation: str,
-            title: re.Match, tags: str, blocks: str, t0: float) -> str:
-    """Writes meta.json and the grid of a checked build, and returns its status."""
+def _grid(bite: Path, out: Path, beats: list[str], changed: dict, show: tuple[str, ...], blocks: str, t0: float) -> str:
+    """Draws the grid of a checked build, and returns its status."""
     grids = []
-    for o in colors.ORIENTATIONS if orientation == "both" else [orientation]:
+    for o in show:
         folder = out / "shots" / o
         picked = changed[o] or beats
         grids.append((f"{o} | {len(picked)} of {len(beats)} beats shown", o,
                       [(folder / f"{b.replace('/', ' ')}.png").read_bytes() for b in picked]))
-    meta = {
-        "title": html.unescape(title.group(1).strip()),
-        "tags": [t.strip() for t in html.unescape(tags).split(",") if t.strip()],
-        "beats": beats,
-        "built": time.time(),
-    }
-    _replace(out / "meta.json", json.dumps(meta, indent=1))
     status = f"built bite://{bite.stem} | {blocks} | {time.time() - t0:.1f}s"
     grid(grids, status).save(out / "grid.png")
     return "\n".join([status, *(label for label, *_ in grids)])

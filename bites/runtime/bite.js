@@ -1,5 +1,6 @@
 // The bite runtime: concepts, beats, navigation and the small helpers a bite calls.
 (() => {
+  Math.random.seed(0);  // the libraries drew numbers while they loaded
   const scenes = new Map();
   const slug = s => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const fail = msg => { throw new Error(`bite: ${msg}`); };
@@ -9,8 +10,11 @@
   const root = document.documentElement;
 
   const bite = window.bite = { ready: false, error: null, beats: [] };
-  // Bites.app sets this before the page runs. It keeps files for the page: the reader's questions and keys.
+  // What holds the page sets this before the page runs: Bites.app, or the card in a chat (card.html). It keeps the
+  // reader's questions and edits.
   const app = window.biteApp;
+  // Only the card sets this: {beat, still, captions, say}. A page in a card has no address, so the card keeps its place.
+  const chat = app?.chat;
 
   const query = new URLSearchParams(location.search);
   // Text keeps one size against the short side of the window, and the page fills the rest.
@@ -23,7 +27,7 @@
     Object.entries(changes).forEach(([k, v]) => q.set(k, v));
     return location.pathname + (String(q) && `?${q}`);
   };
-  const reload = changes => location.replace(address({ ...changes, still: '' }) + location.hash);
+  const reload = changes => (chat ? app.post('reload') : location.replace(address({ ...changes, still: '' }) + location.hash));
 
   const listed = name => getComputedStyle(root).getPropertyValue(`--${name}`).trim();
   bite.color = name => listed(name) || fail(`no color named "${name}"`);
@@ -144,6 +148,7 @@
 
   // A toast stays as long as it takes to read: 60 ms a character (about 200 words a minute), at least 1.5 s.
   bite.toast = msg => {
+    document.querySelector('.bite-toast')?.remove();
     const t = el('div', 'bite-toast bite-ui', msg);
     document.body.append(t);
     setTimeout(() => t.remove(), Math.max(1500, msg.length * 60));
@@ -223,15 +228,15 @@
   // A caption takes the room its text needs. In landscape the caption box is at most half the section, a caption of
   // more than 4 lines (32.55 px each at the base size) flows into two columns, and one that still does not fit gets a
   // smaller font, to a quarter pixel. In portrait the section scrolls instead. Runs once per concept, when it is first
-  // shown, before its scene measures the stage. The build refuses a caption that needs a font under SMALLEST, macOS's
-  // small system font size (NSFont.smallSystemFontSize), because no one reads it.
+  // shown, before its scene measures the stage. The build refuses a caption that needs a font under SMALLEST on the
+  // screen, macOS's small system font size (NSFont.smallSystemFontSize), because no one reads it.
   const LINES = 4, SMALLEST = 11;
   function fitCaptions(c) {
     if (portrait) return;
     const box = c.section.querySelector('.bite-captions'), room = c.section.clientHeight / 2;
     box.style.maxHeight = `${room}px`;
     c.room = room;
-    const fits = f => f.offsetHeight <= room && f.scrollWidth <= f.clientWidth;
+    const fits = f => f.offsetHeight <= room && [f, ...f.querySelectorAll('.katex-display')].every(n => n.scrollWidth <= n.clientWidth);
     for (const f of c.captions) {
       if (f.offsetHeight > LINES * parseFloat(getComputedStyle(f).lineHeight) + 1) f.classList.add('two');
       if (fits(f)) continue;
@@ -241,7 +246,8 @@
         if (fits(f)) lo = (lo + hi) / 2; else hi = (lo + hi) / 2;
       }
       f.style.fontSize = `${lo}px`;
-      if (checking && lo < SMALLEST) fail(`the caption of "${f.dataset.beat}" needs a ${lo.toFixed(2)}px font to fit a landscape window. Split it into more beats`);
+      const seen = lo * innerHeight / SHORT;
+      if (checking && seen < SMALLEST) fail(`the caption of "${f.dataset.beat}" needs a ${seen.toFixed(2)}px font to fit a landscape window. Split it into more beats, or break a wide formula into lines`);
     }
   }
 
@@ -257,6 +263,7 @@
   const onBeat = [];
 
   function go(i, { instant = false } = {}) {
+    if (!leave()) return;
     i = Math.max(0, Math.min(bite.beats.length - 1, i));
     const b = bite.beats[i], c = b.concept;
     concepts.forEach(x => x.section.classList.toggle('on', x === c));
@@ -288,7 +295,7 @@
     // WebKit allows 100 replaceState calls per 10 s, and the check steps through every beat faster.
     if (shown === b.id || checking) return;
     shown = b.id;
-    history.replaceState(null, '', `${address({})}#${b.id}`);
+    if (!chat) history.replaceState(null, '', `${address({})}#${b.id}`);
     app?.post('bite', b.id);
   }
   bite.go = go;
@@ -296,6 +303,8 @@
   const ICON = {
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    full: '<path d="M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5"/>',
     keys: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M7 14h10"/>',
   };
   const icon = name => `<svg viewBox="0 0 24 24">${ICON[name]}</svg>`;
@@ -316,11 +325,13 @@
     btn(nav, 'bite-next', 'Next beat', '›', () => go(cur + 1));
     btn(nav, 'bite-replay', 'Replay the beat', '↻', () => go(cur));
     nav.append(right);
-    btn(right, 'bite-keys-open', 'Keys', icon('keys'), () => toggle(keysPanel));
-    if (app) btn(right, 'bite-link', 'Copy the link to this beat', icon('link'), () => app.post('copy'));  // a bite:// link
+    if (chat) btn(right, 'bite-full', 'Full screen', icon('full'), () => leave() && app.post('full').catch(e => bite.toast(e.message)));
+    else btn(right, 'bite-keys-open', 'Keys', icon('keys'), () => toggle(keysPanel));
+    if (app && !chat) btn(right, 'bite-link', 'Copy the link to this beat', icon('link'), () => app.post('copy'));  // a bite:// link
     if (app) {
       askButton = btn(left, 'bite-ask', 'Ask a question: then click on the picture (or ⌘-click it)', '?', () => setAsking(!asking));
-      btn(left, 'bite-send', 'Send the questions to the agent', icon('send'), () => send().catch(e => bite.toast(e.message)));
+      btn(left, 'bite-send', 'Send to the agent', icon('send'), () => send().catch(e => bite.toast(e.message)));
+      if (chat) btn(left, 'bite-edit', 'Edit the caption', icon('edit'), () => editCaption(bite.beats[cur].caption));  // a phone has no double-click
     }
     document.body.append(nav);
     jump = el('div', 'bite-jump bite-panel bite-ui');
@@ -350,7 +361,7 @@
     { id: 'last', name: 'Last beat', keys: ['End'], run: () => go(bite.beats.length - 1) },
     { id: 'replay', name: 'Replay the beat', keys: ['r'], run: () => go(cur) },
     { id: 'jump', name: 'List of beats', keys: ['g'], run: () => toggle(jump) },
-    { id: 'keys', name: 'This list of keys', keys: ['k'], run: () => toggle(keysPanel) },
+    ...(chat ? [] : [{ id: 'keys', name: 'This list of keys', keys: ['k'], run: () => toggle(keysPanel) }]),  // a card has nowhere to keep them
     { id: 'close', name: 'Close a list, stop asking', keys: ['Escape'], run: () => { toggle(jump, false); if (asking) setAsking(false); } },
   ];
   const keyOf = e => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
@@ -420,7 +431,7 @@
     menu = await app.post('keys', { op: 'menu', id: m.id, key, mods: MODS.filter(([, , flag]) => e[flag]).map(([m]) => m) });
   }
 
-  // Questions, in the app only. Each is a file beside the bite, and its folder is its state: the reader pins drafts on
+  // Questions, in the app and the card. In the app each is a file beside the bite, and its folder is its state: the reader pins drafts on
   // the picture of a beat, and send moves them to sent, where the agent's listener reads them. A sent question stays
   // on the picture, read only, until the agent resolves it and the app calls bite.refreshQuestions.
   let drafts = [], sent = [], asking = false, editor = null, askButton;
@@ -448,7 +459,8 @@
       if (!marks.has(key)) marks.set(key, mark(q, key.startsWith('sent')));
       const m = marks.get(key), section = m.parentElement, on = q.beat === bite.beats[cur]?.id;
       m.classList.toggle('on', on);
-      if (on) Object.assign(m.style, { left: `${q.x * section.scrollWidth}px`, top: `${q.y * section.scrollHeight}px` });
+      const inside = (at, size) => `${Math.max(22, Math.min(at * size, size - 22))}px`;  // 22: half a mark and its ×. Past the edge they would make the section scroll
+      if (on) Object.assign(m.style, { left: inside(q.x, section.scrollWidth), top: inside(q.y, section.scrollHeight) });
     });
   }
 
@@ -464,7 +476,7 @@
       e.stopPropagation();
       if (waiting) return;
       if (e.target.classList.contains('bite-q-x')) drop(q.id);
-      else if (editor?.q.id !== q.id) edit(drafts.find(o => o.id === q.id), false);
+      else if (editor?.q.id !== q.id && leave()) edit(drafts.find(o => o.id === q.id), false);
     });
     bite.beats.find(b => b.id === q.beat).concept.section.append(m);
     return m;
@@ -479,17 +491,41 @@
     return text ? text.slice(0, 120) : n.tagName.toLowerCase();
   }
 
+  // Closes the open editor, and says whether it did. What is typed lives only in its box, so an editor with changed text
+  // stays, and what would close it does not happen.
+  function leave() {
+    if (saving) {  // the text is out of its box, and comes back if the save fails
+      bite.toast('Wait: the caption is being saved');
+      return false;
+    }
+    if ([...document.querySelectorAll('.bite-q-edit textarea, .bite-cap-edit')].some(t => t.value !== t.defaultValue)) {
+      bite.toast('Submit or cancel your text first');
+      return false;
+    }
+    closeEditor();
+    closeCaption?.();
+    return true;
+  }
+
+  // Where in an svg the click was, in the svg's own units. The window's size changes the layout, and not these.
+  function spot({ target: n, clientX, clientY }) {
+    const svg = n.closest('svg');
+    if (!svg || n.closest('.katex')) return '';
+    const p = new DOMPoint(clientX, clientY).matrixTransform(svg.getScreenCTM().inverse()), box = svg.getAttribute('viewBox');
+    return ` at (${+p.x.toPrecision(3)}, ${+p.y.toPrecision(3)}) in its svg${box ? `, viewBox ${box}` : ''}`;
+  }
+
   function pin(section, e) {
+    if (!leave()) return;
     const r = section.getBoundingClientRect(), k = r.width / section.offsetWidth;
     const x = ((e.clientX - r.left) / k + section.scrollLeft) / section.scrollWidth, y = ((e.clientY - r.top) / k + section.scrollTop) / section.scrollHeight;
-    edit({ id: Date.now().toString(36), beat: bite.beats[cur].id, orientation: portrait ? 'portrait' : 'landscape', x, y, target: target(e.target), text: '' }, true);
+    edit({ id: Date.now().toString(36), beat: bite.beats[cur].id, orientation: portrait ? 'portrait' : 'landscape', x, y, target: target(e.target) + spot(e), text: '' }, true);
   }
 
   function edit(q, fresh) {
-    closeEditor();
     const box = el('div', 'bite-q-edit bite-ui'), text = el('textarea'), row = el('div', 'bite-q-row');
-    const no = el('button', 'bite-q-no', fresh ? 'Cancel' : 'Delete'), ok = el('button', 'bite-q-ok', 'Submit');
-    text.value = q.text;
+    const no = el('button', 'bite-q-no', 'Cancel'), ok = el('button', 'bite-q-ok', 'Submit');
+    text.defaultValue = q.text;
     text.placeholder = 'Your question';
     const submit = async () => {
       if (!text.value.trim()) return;
@@ -499,7 +535,7 @@
       closeEditor();
     };
     ok.addEventListener('click', submit);
-    no.addEventListener('click', () => drop(q.id));
+    no.addEventListener('click', closeEditor);
     text.addEventListener('keydown', e => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit();
       if (e.key === 'Escape') closeEditor();
@@ -510,7 +546,7 @@
     draw();
     if (portrait) {
       const back = el('div', 'bite-q-back bite-ui');
-      back.addEventListener('click', closeEditor);
+      back.addEventListener('click', leave);
       box.classList.add('modal');
       document.body.append(back, box);
     } else {
@@ -533,24 +569,25 @@
   }
 
   async function drop(id) {
-    if (editor?.q.id === id) closeEditor();
-    if (!drafts.some(q => q.id === id)) return;
-    try { await ask('delete', { id }); } catch (e) { return bite.toast(e.message); }
+    if (drafts.some(q => q.id === id)) {
+      try { await ask('delete', { id }); } catch (e) { return bite.toast(e.message); }
+    }
     drafts = drafts.filter(q => q.id !== id);
+    if (editor?.q.id === id) closeEditor();
     draw();
   }
 
   async function send() {
-    closeEditor();
+    if (!leave()) return;
     const n = await ask('send');
-    if (!n) return bite.toast('No questions to send');
+    if (!n) return bite.toast('Nothing to send');
     await bite.refreshQuestions();
-    bite.toast(`Sent ${n} question${n > 1 ? 's' : ''} to the agent`);
+    bite.toast(`Sent ${n} to the agent`);
   }
 
   async function startQuestions() {
     await bite.refreshQuestions();
-    onBeat.push(() => { closeEditor(); draw(); });
+    onBeat.push(draw);
     // Capture: a click that asks is not also a click on the bite.
     document.addEventListener('click', e => {
       const section = e.target.closest('body > section.on');
@@ -561,47 +598,59 @@
     }, true);
   }
 
-  // A caption's source, as in bite.html, in a text box. Cmd-Enter shows the new text at once and asks the app to write
-  // bite.html and build, which reloads the tab. Esc, or a failed build, puts the caption back.
+  // A caption's source, as in bite.html, in a text box. Save (Cmd-Enter) shows the new text at once and gives it to the
+  // app, which writes bite.html and builds, or to the card, which keeps it to send. Both then load the page again.
+  // Cancel (Esc), or a failed build, puts the caption back.
   function editCaption(f) {
+    if (!leave()) return;
     const was = f.dataset.source, shown = f.innerHTML, look = [f.className, f.getAttribute('style')], text = el('textarea', 'bite-cap-edit bite-ui');
+    const row = el('div', 'bite-q-row bite-cap-row bite-ui'), no = el('button', 'bite-q-no', 'Cancel'), ok = el('button', 'bite-q-ok', 'Save');
+    row.append(no, ok);
     const restore = () => {
       closeCaption = null;
       f.innerHTML = shown;
       f.className = look[0];
       if (look[1] === null) f.removeAttribute('style'); else f.setAttribute('style', look[1]);
     };
-    text.value = was;
+    text.defaultValue = was;
     f.classList.remove('two');  // one column and the base size while the source is in the box
     f.style.fontSize = '';
-    f.replaceChildren(text);
+    f.replaceChildren(text, row);
     // In landscape the box is at most half the section, and the text box scrolls inside it.
-    text.style.height = `${Math.min(text.scrollHeight + 4, portrait ? Infinity : bite.beats[cur].concept.room)}px`;
+    text.style.height = `${Math.min(text.scrollHeight + 4, portrait ? Infinity : bite.beats[cur].concept.room - row.offsetHeight - 8)}px`;  // 8: the row's margin
     text.focus();
-    text.addEventListener('keydown', async e => {
-      if (e.key === 'Escape') restore();
-      if (e.key !== 'Enter' || !e.metaKey) return;
+    const save = async () => {
       saving = true;
       try {
         f.innerHTML = text.value;
+        if (f.querySelector('section, figcaption')) fail('A caption cannot hold a section or a figcaption');
         renderMathInElement(f, MATH);
-        await app.post('caption', { n: Number(f.dataset.src), was, text: text.value });
+        checkMath(f);
+        checkColors(f);
+        await app.post('caption', { n: Number(f.dataset.src), beat: bite.beats[cur].id, was, text: text.value });
+        closeCaption = null;
       } catch (err) {
         if (closeCaption === restore) {  // still on this beat: the typed text stays, to fix and save again
-          f.replaceChildren(text);
+          f.replaceChildren(text, row);
           text.focus();
         }
         bite.toast(err.message);
       } finally {
         saving = false;
       }
+    };
+    ok.addEventListener('click', save);
+    no.addEventListener('click', restore);
+    text.addEventListener('keydown', e => {
+      if (e.key === 'Escape') restore();
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save();
     });
     closeCaption = restore;
   }
-  let closeCaption = null, saving = false;  // an open caption editor closes when the beat changes. One save at a time
+  let closeCaption = null, saving = false;  // one save at a time
 
   function onKey(e) {
-    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable], .bite-q-row')) return;
     const c = COMMANDS.find(o => keysOf(o).includes(keyOf(e)));
     if (c) { e.preventDefault(); c.run(); }
   }
@@ -630,13 +679,18 @@
     fit();
     clearTimeout(settle);
     settle = setTimeout(() => {
-      if (`${innerWidth} ${innerHeight}` !== loaded) reload({});
+      if (editor || closeCaption) onResize();  // text that is being typed is not in the page a reload gives
+      else if (`${innerWidth} ${innerHeight}` !== loaded) reload({});
     }, 250);  // after the last of a window drag's events
   }
 
   async function init() {
     fit();
     window.addEventListener('resize', onResize);
+    chat?.captions.forEach(({ n, text }) => {  // the reader's edits, which bite.html does not have yet
+      const f = document.querySelector(`figcaption[data-src="${n}"]`);
+      f.innerHTML = f.dataset.source = text;
+    });
     document.querySelectorAll('[data-for]').forEach(n => {
       if (!['landscape', 'portrait'].includes(n.dataset.for)) fail(`data-for="${n.dataset.for}" is not landscape or portrait`);
       if ((n.dataset.for === 'portrait') !== portrait) n.remove();
@@ -677,55 +731,58 @@
     document.addEventListener('keydown', onKey);
     if (app) document.addEventListener('dblclick', e => {
       const f = e.target.closest('figcaption.on[data-src]');
-      if (asking || e.metaKey || saving || !f || f.querySelector('textarea')) return;  // a double-click that asks pins, and edits nothing
+      if (asking || e.metaKey || !f || f.querySelector('textarea')) return;  // a double-click that asks pins, and edits nothing
       getSelection().removeAllRanges();
       editCaption(f);
     });
-    if (app) onBeat.push(() => closeCaption?.());
     const fromHash = () => {
-      const id = decodeURIComponent(location.hash.slice(1)), i = ids.indexOf(id);
+      const id = chat ? chat.beat : decodeURIComponent(location.hash.slice(1)), i = ids.indexOf(id);
       if (id && i < 0) bite.toast(`This bite has no beat "${id}"`);
       return Math.max(0, i);
     };
-    window.addEventListener('hashchange', () => go(fromHash()));
+    if (!chat) window.addEventListener('hashchange', () => go(fromHash()));
     await Promise.all([...document.fonts].map(f => f.load()));  // layout is measured before text is first shown
     // A reloaded page lands on the end state, and a loop keeps looping.
     const first = fromHash();
-    go(first, { instant: query.has('still') && !bite.beats[first].caption.hasAttribute('data-loop') });
+    go(first, { instant: (chat ? chat.still : query.has('still')) && !bite.beats[first].caption.hasAttribute('data-loop') });
+    if (chat?.say) bite.toast(chat.say);
     bite.ready = true;
   }
 
-  // Library defaults that the black background hides.
-  const create = p5.prototype.createCanvas;
-  p5.prototype.createCanvas = function (...args) {
-    const canvas = create.apply(this, args);
-    this.stroke(bite.color('ink'));
-    this.fill(bite.color('ink'));
-    this._renderer._strokeSet = false;  // p5 outlines text once a stroke is set
-    this.frameRate(1000);  // p5 skips a frame that comes early and then shows the beat before
-    this.frameRate = () => this;
-    this.randomSeed(0);
-    this.noiseSeed(0);
-    return canvas;
-  };
-  THREE.WebGLRenderer = class extends THREE.WebGLRenderer {
-    constructor(options) { super({ antialias: true, alpha: true, ...options }); }
-  };
-  THREE.GridHelper = class extends THREE.GridHelper {
-    constructor(size, divisions, center = bite.color('grid'), lines = center) { super(size, divisions, center, lines); }
-  };
-  THREE.ArrowHelper = class extends THREE.ArrowHelper {
-    constructor(dir, origin, length, color = bite.color('ink'), ...head) { super(dir, origin, length, color, ...head); }
-  };
-
-  // p5 measures the pointer in screen pixels, and the page is scaled.
-  const pointer = p5.prototype._updateNextMouseCoords;
-  p5.prototype._updateNextMouseCoords = function (e) {
-    pointer.call(this, e);
-    const k = document.body.getBoundingClientRect().width / document.body.offsetWidth;
-    this._setProperty('mouseX', this.mouseX / k);
-    this._setProperty('mouseY', this.mouseY / k);
-  };
+  // Library defaults that the black background hides. A page has only the libraries its bite uses.
+  if (window.p5) {
+    const create = p5.prototype.createCanvas;
+    p5.prototype.createCanvas = function (...args) {
+      const canvas = create.apply(this, args);
+      this.stroke(bite.color('ink'));
+      this.fill(bite.color('ink'));
+      this._renderer._strokeSet = false;  // p5 outlines text once a stroke is set
+      this.frameRate(1000);  // p5 skips a frame that comes early and then shows the beat before
+      this.frameRate = () => this;
+      this.randomSeed(0);
+      this.noiseSeed(0);
+      return canvas;
+    };
+    // p5 measures the pointer in screen pixels, and the page is scaled.
+    const pointer = p5.prototype._updateNextMouseCoords;
+    p5.prototype._updateNextMouseCoords = function (e) {
+      pointer.call(this, e);
+      const k = document.body.getBoundingClientRect().width / document.body.offsetWidth;
+      this._setProperty('mouseX', this.mouseX / k);
+      this._setProperty('mouseY', this.mouseY / k);
+    };
+  }
+  if (window.THREE) {
+    THREE.WebGLRenderer = class extends THREE.WebGLRenderer {
+      constructor(options) { super({ antialias: true, alpha: true, ...options }); }
+    };
+    THREE.GridHelper = class extends THREE.GridHelper {
+      constructor(size, divisions, center = bite.color('grid'), lines = center) { super(size, divisions, center, lines); }
+    };
+    THREE.ArrowHelper = class extends THREE.ArrowHelper {
+      constructor(dir, origin, length, color = bite.color('ink'), ...head) { super(dir, origin, length, color, ...head); }
+    };
+  }
 
   // 'load', because before it p5 puts off a sketch's setup.
   window.addEventListener('load', () => init().catch(e => {
