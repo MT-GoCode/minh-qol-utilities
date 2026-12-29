@@ -166,9 +166,8 @@ never judged by raw age.
    countdown ≈ **100 s**, then fail-closes. Online, an out-of-zone fix lands in tens of seconds → countdown.
 2. **A newly-opened app survives ~1–2 s** during LOCKED (until it appears in the next agent feed), then is
    SIGKILLed. Not enough to be usable; relaunching just kills it again.
-3. **`.accessory` / LSUIElement apps aren't in the kill-list** (only `.regular` apps are) — a deliberately
-   repackaged menubar app could dodge the lockout. Real distractions (browsers, games, video) are `.regular`.
-   Honor-system residual, like SSID/BSSID self-naming.
+3. **Windowless command-line processes survive** (no bundle id, or Python's), so test workers keep running.
+   A background script, such as an audio player, survives too. Any window puts it back in the kill-list.
 4. **Killing the agent** → the daemon `kickstart -k`s it (recovers a wedged one) and, if still silent,
    `killall -9 WindowServer` every `nuclearRelockSeconds` (SIGKILL drops you to the login screen → STANDBY,
    so the window between kills isn't usable GUI). Bounded, not zero.

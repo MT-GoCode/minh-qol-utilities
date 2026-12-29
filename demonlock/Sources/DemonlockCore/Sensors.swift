@@ -221,31 +221,49 @@ final class SensorFeeder: NSObject, CLLocationManagerDelegate {
     /// in the effective safe-apps list whose LIVE code signature is VERIFIED (Apple-rooted + that bundle id +
     /// that Team ID — so a distraction that merely spoofs a whitelisted bundle id from another signer
     /// is still killed; Team ID survives app auto-updates); Apple's own `.accessory` items (`com.apple.*`);
-    /// nil-bundle helpers; and this agent itself (spared by PID, so the sensor survives the lockout).
+    /// windowless command-line processes (`shouldKill`); and this agent itself (spared by PID, so the
+    /// sensor survives the lockout).
     /// the safe-apps list is reloaded each feed (a register/remove takes effect live). feed() runs on main.
     private func currentGuiPids() -> [Int32] {
         SensorFeeder.guiKillTargets(excludingPID: getpid()).map(\.pid)
     }
 
     /// The lockout kill TARGETS for the current session — every `.regular` app PLUS non-Apple
-    /// `.accessory` (menubar) apps, MINUS verified spares, Apple `.accessory` items, and `excludingPID`.
+    /// `.accessory` (menubar) apps, MINUS verified spares, Apple `.accessory` items, windowless
+    /// command-line processes, and `excludingPID`.
     /// Shared by the agent's feed (`currentGuiPids`) AND `demonlock test-lockout`, so a test closes
     /// exactly what a real lockout would. Menubar sparing VERIFIES the signature ("anchor apple" — a
     /// Developer-ID cert can't satisfy it), not the bundle-id string, so a distraction stamped
     /// "com.apple.…" can't dodge it.
     static func guiKillTargets(excludingPID me: pid_t) -> [(pid: Int32, name: String)] {
         let spare = SafeApps.effectiveMap()
+        let windowOwners = (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]])
+            .map { Set($0.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t }) }
         return NSWorkspace.shared.runningApplications.compactMap { app in
             guard app.processIdentifier > 0, app.processIdentifier != me else { return nil }
             let bid = app.bundleIdentifier ?? ""
             if let e = spare[bid], spareVerified(app, bid: bid, team: e.tid, rootOwned: e.rootOwned) { return nil }
-            let kill: Bool
-            switch app.activationPolicy {
-            case .regular:   kill = true
-            case .accessory: kill = !codeSatisfies(app, "anchor apple")
-            default:         kill = false     // .prohibited — no user-facing window
-            }
+            let kill = shouldKill(policy: app.activationPolicy, bid: app.bundleIdentifier,
+                                  ownsWindow: windowOwners?.contains(app.processIdentifier) ?? true,
+                                  appleSigned: codeSatisfies(app, "anchor apple"))
             return kill ? (app.processIdentifier, app.localizedName ?? bid) : nil
+        }
+    }
+
+    /// The kill rule for a process that is not a verified spare. A command-line process that sets its
+    /// title (setproctitle, which pytest-xdist workers use when installed) gets registered by
+    /// LaunchServices as an `.accessory` app; so does chrome-headless-shell. It has no app bundle, or is python.org/Homebrew Python,
+    /// whose interpreter lives in a stub Python.app. The bundle id is spoofable, so owning any window,
+    /// even a hidden one, forfeits the exemption.
+    static func shouldKill(policy: NSApplication.ActivationPolicy, bid: String?, ownsWindow: Bool,
+                           appleSigned: @autoclosure () -> Bool) -> Bool {
+        switch policy {
+        case .regular: return true
+        case .accessory:
+            let commandLine = bid == nil || bid == "org.python.python"
+            if commandLine && !ownsWindow { return false }
+            return !appleSigned()
+        default: return false     // .prohibited — no user-facing window
         }
     }
 

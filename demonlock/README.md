@@ -137,7 +137,8 @@ menubar goes 🟠→🔴). At zero, the daemon **SIGKILLs** every GUI app that i
   (accessory) app.
 - **Survives:** the demonlock agent itself (so it recovers instantly), **Apple‑signed** menubar
   items (Control Center / Spotlight / Siri — verified by signature, not name), your registered
-  [safe‑apps](#safe-apps), and anything without a GUI — **`sshd` and `tmux` live**, so you can always
+  [safe‑apps](#safe-apps), windowless command‑line processes (pytest‑xdist workers, headless Chrome), and
+  anything else without a GUI — **`sshd` and `tmux` live**, so you can always
   SSH in and `sudo demonlock disarm`. No logout, no penalty box.
 
 If the agent is dead and stays gone past ~25s, the daemon falls back to the **nuclear** option —

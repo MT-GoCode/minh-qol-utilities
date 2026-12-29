@@ -274,7 +274,9 @@ every non-Apple `.accessory` (menubar) app**, so a distraction repackaged as `LS
 the lockout. A `.accessory` app not on the list is spared **only if its live signature is genuinely
 Apple-signed** (`anchor apple`), so Control Center / Spotlight / Siri survive but an `LSUIElement`
 distraction stamped `com.apple.…` is killed — the bundle-id string is never trusted, the signature is
-verified. The agent is spared by PID; pure daemons (nextdns-sidecar) have no `.regular` GUI
+verified. Some command-line processes (pytest-xdist workers with setproctitle, headless Chrome) get registered
+by macOS as `.accessory`; one with no bundle id, or with Python's `org.python.python`, is spared while it
+owns no window (`shouldKill` in `Sensors.swift`). The agent is spared by PID; pure daemons (nextdns-sidecar) have no `.regular` GUI
 app and are never in the kill-list. Everything else dies unless it's a **verified** safe-app.
 
 Each safe-app is `{name, bid, tid, rootOwned}`, and is spared by **one of two regimes** (`spareVerified`
