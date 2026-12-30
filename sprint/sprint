@@ -17,7 +17,7 @@ an edit counts once 'sprint change' has recorded it.
 """
 from __future__ import annotations
 
-import argparse, datetime, fcntl, glob, json, os, posixpath, re, shutil, subprocess, sys, tempfile
+import argparse, datetime, fcntl, glob, json, os, posixpath, re, shutil, signal, subprocess, sys, tempfile
 from dataclasses import dataclass, field
 
 HOME = os.path.expanduser("~/.sprint")
@@ -53,7 +53,7 @@ after: store, machines
 ## Description
 Touches: training/qwen.py, tests/test_training.py, gpu
 Merges: what comes together here, and what could clash
-One plain sentence that says what this gives Minh, because his page shows it.
+For Minh: One plain sentence that says what this gives him. His page shows it.
 What it builds, and how.
 
 ## Proof
@@ -77,6 +77,9 @@ class Node:
     proof: str
     touches: tuple
     """Files, folders and scarce things, in one spelling. 'file:part' is one part of a file."""
+
+    for_minh: str
+    """What it gives him, in one sentence. The page shows it."""
 
 
 @dataclass(frozen=True)
@@ -147,7 +150,7 @@ def read_drafts(name):
         if file.endswith(".md") and file != "plan.md":
             texts[file[:-len(".md")]] = open(path).read()
         else:
-            # This is no node. Keep its folder in the name, so that parse_node refuses it and nobody misses it.
+            # This is no node. Keep its folder in the name, so that parse_plan refuses it and nobody misses it.
             texts["nodes/" + file] = ""
     return texts
 
@@ -164,7 +167,7 @@ def parse_node(slug, text, problems):
     """Return the Node in one text, and add what is wrong with it to problems."""
     say = lambda what: problems.append(f"{slug}: {what}")
     if not SLUG.fullmatch(slug):
-        say("a node is a file nodes/<slug>.md. A slug is lower-case words joined by '-', and 'plan' is taken by plan.md")
+        say("a node is a file nodes/<slug>.md, and a slug is lower-case words joined by '-'")
     top, sections = split_sections(slug, text, ["Description", "Proof"], problems)
 
     head, stray = {}, []
@@ -204,8 +207,15 @@ def parse_node(slug, text, problems):
     for touched in touches:
         if re.search(r"[\s*]", touched) or touched == "." or touched.startswith(("/", "~", "..")):
             say(f"'{touched}' in 'Touches:' cannot be compared. Write each thing as one word, such as gpu, "
-                f"chrome-profile or a path from the root of the repo. Remarks go below")
-    return Node(slug, kind, after, description, sections.get("Proof", ""), touches)
+                f"chrome-profile or a path from the root of the repo. With several repos, begin with the name of the "
+                f"repo, such as mad/README.md. Remarks go below")
+
+    # A sentence that goes on in the next line would be cut on the page, so ask for its end.
+    for_minh = re.findall(r"(?m)^For Minh:[ \t]*(\S.*[.?!])[ \t]*$", description)
+    if len(for_minh) != 1:
+        say("its description needs one line 'For Minh:' with one whole sentence, up to its full stop, that says what this "
+            "gives him")
+    return Node(slug, kind, after, description, sections.get("Proof", ""), touches, "".join(for_minh))
 
 
 def parse_plan(texts):
@@ -218,7 +228,12 @@ def parse_plan(texts):
             problems.append(f"plan.md: the section '## {title}' is missing")
         elif hint and sections[title] in ("", hint):
             problems.append(f"plan.md: '## {title}' is still empty. {hint}")
-    nodes = {slug: parse_node(slug, texts[slug], problems) for slug in sorted(texts) if slug != "plan"}
+    nodes = {}
+    for slug in sorted(texts.keys() - {"plan"}):
+        if slug.startswith("nodes/"):
+            problems.append(f"{slug} is no node. A node is a file nodes/<slug>.md, and 'plan' is taken by plan.md. Move it away")
+        else:
+            nodes[slug] = parse_node(slug, texts[slug], problems)
     if not nodes:
         problems.append("there are no nodes yet. Each one is a file nodes/<slug>.md")
     return Plan(text, sections, nodes, tuple(problems))
@@ -447,15 +462,20 @@ class Sprint:
         self.plan = parse_plan(self.recorded if self.started else self.drafts)
         self.progress = read_progress(self.plan, self.history)
         self.plan_changes = [e["why"] for e in self.history if e["event"] == "change" and "plan" in e["texts"]]
-        self.edited = []
+        self.edited, notes = [], []
         if self.started and not self.ended:
             # The file of a closed node means nothing any more, because its text can no longer change.
-            self.edited = [s for s in sorted({*self.drafts, *self.recorded})
-                           if self.drafts.get(s) != self.recorded.get(s) and s not in self.closed()]
+            self.edited = [s for s in sorted(self.recorded) if self.drafts.get(s) != self.recorded[s] and s not in self.closed()]
+            strangers = [s if s.startswith("nodes/") else f"nodes/{s}.md" for s in sorted(self.drafts) if s not in self.recorded]
+            if strangers:
+                notes.append(f"Not in this sprint, so it does not count: {', '.join(strangers)}. "
+                             f"The graph is locked since the start. Move it away")
         unrecorded = [s for s in self.edited if s not in changing]
         if unrecorded:
-            print(f"Not recorded yet, so it does not count: {', '.join(unrecorded)}. "
-                  f"To record it: sprint change {name} {' '.join(unrecorded)} --why ...", file=sys.stderr)
+            notes.append(f"Not recorded yet, so it does not count: {', '.join(unrecorded)}. "
+                         f"To record it: sprint change {name} {' '.join(unrecorded)} --why ...")
+        if notes:
+            print("\n".join(notes), file=sys.stderr)
 
     def closed(self):
         return [s for s, p in self.progress.items() if p.stage == "DONE"]
@@ -845,10 +865,8 @@ def visualize(args):
     nodes = []
     for slug in order:
         node, p = sprint.plan.nodes[slug], sprint.progress[slug]
-        # The line for the list under the graph: the first line of the description that is not a field.
-        about = [l for l in node.description.splitlines() if l.strip() and not re.match(r"(Touches|Merges):", l)]
         nodes.append({"slug": slug, "kind": node.kind, "after": [order.index(a) for a in node.after],
-                      "description": node.description, "about": about[0] if about else "", "proof": node.proof,
+                      "description": node.description, "for_minh": node.for_minh, "proof": node.proof,
                       "stage": p.stage, "label": p.label(), "agent": p.agent(), "steps": p.steps, "reviews": p.reviews,
                       "changes": p.changes, "closed_with": p.proof, "minh_said": p.minh_said, "closed_at": p.closed_at,
                       "stopped_because": p.stopped_because})
@@ -859,7 +877,7 @@ def visualize(args):
     else:
         state = f"not started, {len(nodes)} nodes"
     data = {"name": args.name, "nodes": nodes, "changes": sprint.plan_changes,
-            "state": sprint.end_text() or state,
+            "state": sprint.end_text() or state, "is_over": bool(sprint.ended),
             "began": sprint.history[0]["at"] if sprint.started else "", "until": until}
     path = os.path.join(sprint_dir(args.name), "graph.html")
     with open(path, "w") as file:
@@ -878,21 +896,22 @@ PAGE = r"""<!doctype html>
 :root { color-scheme: light dark; --ink: var(--foreground, light-dark(#1c1b19, #f3f1ec)); --line: var(--border, light-dark(#dedbd3, #34373c)); --paper: var(--background, Canvas);
   --closed: #2c8a57; --hand: #2f6bff; --nobody: #f2b134; --waits: color-mix(in srgb, var(--ink) 30%, transparent); }
 * { box-sizing: border-box; }
-body { margin: 0; color: var(--ink); font: 14px/1.45 var(--font-sans, ui-sans-serif, system-ui, sans-serif); font-variant-numeric: tabular-nums; }
-.key, .top { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
-.top { font-weight: 700; margin-bottom: 8px; } .key { font-size: 12px; margin-bottom: 12px; }
+body { margin: 0; min-height: 480px; color: var(--ink); font: 14px/1.45 var(--font-sans, ui-sans-serif, system-ui, sans-serif); font-variant-numeric: tabular-nums; }
+#state { font-weight: 700; margin-bottom: 8px; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; font-size: 12px; margin-bottom: 12px; }
 .key span { display: inline-flex; gap: 6px; align-items: center; } .key i { width: 11px; height: 11px; border-radius: 3px; }
 .key svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; }
 #graph { overflow-x: auto; } #graph svg { display: block; margin: 0 auto; height: auto; }
 .node { cursor: pointer; } .node:focus-visible { outline: 2px solid var(--hand); outline-offset: 4px; }
-#text { height: 260px; overflow-y: auto; border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
+#open:not(:empty) { border-bottom: 1px solid var(--line); margin-bottom: 12px; padding-bottom: 8px; }
+#node { position: absolute; top: 0; left: 0; right: 0; height: 260px; overflow-y: auto; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
 .row { display: grid; grid-template-columns: 24px 140px 1fr auto; gap: 0 12px; padding: 6px 0; }
-.row b { grid-column: 3; } .row p { grid-column: 3 / -1; margin: 0; opacity: .75; } .row time { grid-column: 4; }
+.row b { grid-column: 3; } .row b:last-child { grid-column: 3 / -1; } .row p { grid-column: 3 / -1; margin: 0; opacity: .75; } .row time { grid-column: 4; }
 .nobody { background: var(--nobody); color: #1c1b19; border-radius: 4px; padding: 0 6px; justify-self: start; align-self: start; }
 button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; cursor: pointer; }
 h2 { font-size: 14px; margin: 12px 0 2px; } pre { font: inherit; white-space: pre-wrap; margin: 0; }
 </style>
-<div class="top"><span id="name"></span><span id="total"></span></div>
+<div id="state"></div>
 <div class="key">
   <span><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="6"/></svg>task</span>
   <span><svg viewBox="0 0 14 14" stroke-dasharray="3 2"><circle cx="7" cy="7" r="6"/></svg>loop</span>
@@ -902,14 +921,16 @@ h2 { font-size: 14px; margin: 12px 0 2px; } pre { font: inherit; white-space: pr
   <span><i style="background:var(--nobody)"></i>nobody holds it</span>
   <span><i style="border:2px solid var(--hand)"></i>can start</span><span><i style="background:var(--waits)"></i>waits</span>
 </div>
+<div id="open"></div>
 <div id="graph"></div>
-<div id="text"></div>
+<div id="changes"></div>
+<div id="node" hidden></div>
 <script type="application/json" id="data">{{data}}</script>
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.min.js" crossorigin="anonymous"
   integrity="sha384-o+g/BxPwhi0C3RK7oQBxQuNimeafQ3GE/ST4iT2BxVI4Wzt60SH4pq9iXVYujjaS"></script>
 <script>
 const sprint = JSON.parse(document.getElementById("data").textContent), nodes = sprint.nodes;
-const text = document.getElementById("text"), graph = document.getElementById("graph");
+const graph = document.getElementById("graph"), panel = document.getElementById("node");
 const el = (tag, cls, ...kids) => { const e = document.createElement(tag); e.className = cls; e.append(...kids); return e; };
 const isDone = n => n.stage === "DONE";
 const isInHand = n => n.stage === "WORK" || n.stage === "REVIEW";
@@ -925,21 +946,25 @@ function duration(began, ended) {
 // A node that is in hand or left shows how long that has gone on. A closed one shows all of its time.
 const nodeDuration = n => isDone(n) ? duration(n.steps[0].began, n.closed_at) : duration(isInHand(n) ? n.steps.at(-1).began : n.steps.at(-1).ended);
 
-document.getElementById("name").textContent = sprint.name + ": " + sprint.state;
-if (sprint.began) document.getElementById("total").textContent = duration(sprint.began);
+document.getElementById("state").textContent = sprint.name + (sprint.began ? ", " + duration(sprint.began) : "") + ": " + sprint.state;
 
-// Under the graph: what nobody holds, what is in hand and what can start, or everything about the node that was clicked.
-const part = (title, body) => body ? [el("h2", "", title), el("pre", "", body)] : [];
-function showOpen() {
-  const open = [...nodes.filter(isLeft), ...nodes.filter(isInHand), ...nodes.filter(n => n.stage === "CAN START")];
-  const rows = open.map(n => el("div", "row", el("span", "", isInHand(n) ? n.agent : "–"), el("span", isLeft(n) ? "nobody" : "", n.label),
-    el("b", "", n.slug), el("time", "", isBegun(n) ? nodeDuration(n) : ""), el("p", "", n.about), ...(n.stopped_because ? [el("p", "", "Stopped: " + n.stopped_because)] : [])));
-  text.replaceChildren(...(rows.length ? rows : ["Every node is closed."]), ...part("plan.md was changed after the start", sprint.changes.join("\n")));
+// Above the graph: what nobody holds, what is in hand, and in one row what can start. After the end nothing is open.
+if (!sprint.is_over) {
+  const canStart = nodes.filter(n => n.stage === "CAN START").map(n => n.slug).join(", ");
+  document.getElementById("open").append(
+    ...[...nodes.filter(isLeft), ...nodes.filter(isInHand)].map(n => el("div", "row", el("span", "", isInHand(n) ? n.agent : "–"), el("span", isLeft(n) ? "nobody" : "", n.label),
+      el("b", "", n.slug), el("time", "", nodeDuration(n)), el("p", "", n.for_minh), ...(n.stopped_because ? [el("p", "", "Stopped: " + n.stopped_because)] : []))),
+    ...(canStart ? [el("div", "row", el("span", "", "–"), el("span", "", "CAN START"), el("b", "", canStart))] : []));
 }
-function showNode(n) {
-  const back = el("button", "", "Back"); back.onclick = showOpen;
+
+const part = (title, body) => body ? [el("h2", "", title), el("pre", "", body)] : [];
+document.getElementById("changes").append(...part("plan.md was changed after the start", sprint.changes.join("\n")));
+
+// Show everything about one node, in a panel beside the shape that was clicked.
+function showNode(n, shape) {
+  const close = el("button", "", "Close"); close.onclick = () => { panel.hidden = true; };
   const waitsFor = n.stage === "WAITS" ? n.after.map(i => nodes[i]).filter(p => !isDone(p)) : [];
-  text.replaceChildren(back, el("h2", "", n.slug + ": " + stageAndAgent(n)),
+  panel.replaceChildren(close, el("h2", "", n.slug + ": " + stageAndAgent(n)),
     ...part("Waits for", waitsFor.map(p => p.slug + " (" + stageAndAgent(p) + ")").join("\n")), ...part("Stopped because", n.stopped_because),
     ...(isBegun(n) ? part("Time", [...n.steps.map(s => s.what + " by " + s.agent + ": " + duration(s.began, s.ended)),
       "From start to " + (isDone(n) ? "close: " : "now: ") + duration(n.steps[0].began, n.closed_at)].join("\n")) : []),
@@ -948,7 +973,10 @@ function showNode(n) {
     ...n.reviews.flatMap((r, i) => part("Review " + (i + 1) + " by " + r.agent,
       r.findings.map(f => f.level + " " + f.verdict + ": " + f.text).join("\n") || "Nothing found")),
     ...part("Changed after the start", n.changes.join("\n")));
-  text.scrollTop = 0;
+  panel.hidden = false; panel.scrollTop = 0;
+  // Put the panel under the shape if there is room, and above it otherwise, because the frame in T3 does not grow.
+  const at = shape.getBoundingClientRect(), below = at.bottom + scrollY + 4, hasRoom = below + panel.offsetHeight <= document.documentElement.scrollHeight;
+  panel.style.top = (hasRoom ? below : Math.max(0, at.top + scrollY - panel.offsetHeight - 4)) + "px";
 }
 
 // Mermaid places the shapes and arrows. The colors and the names under the shapes are put on afterwards,
@@ -994,14 +1022,13 @@ async function draw() {
         "; paint-order: stroke; stroke: var(--paper); stroke-width: 4px; stroke-linejoin: round";
       g.append(t);
     });
-    g.tabIndex = 0; g.onclick = () => showNode(n); g.onkeydown = e => e.key === "Enter" && showNode(n);
+    g.tabIndex = 0; g.onclick = () => showNode(n, g); g.onkeydown = e => e.key === "Enter" && showNode(n, g);
   });
   const all = svg.getBBox();
   svg.setAttribute("viewBox", [all.x - 4, all.y - 4, all.width + 8, all.height + 8].join(" "));
   // Shrink to the page, but never so far that the names cannot be read. Then the graph scrolls sideways.
   svg.style.width = Math.max(Math.min(all.width + 8, graph.clientWidth), (all.width + 8) * 0.75) + "px"; svg.style.maxWidth = "none";
 }
-showOpen();
 if (window.mermaid) draw(); else graph.textContent = "The graph needs the internet, to load Mermaid.";
 </script>
 </html>
@@ -1044,8 +1071,8 @@ def selftest(home):
         with open(path(sprint, "plan.md"), "w") as file:
             file.write("".join(f"## {title}\n{texts.get(title.split()[0], title + ' text.')}\n\n" for title in PLAN_SECTIONS))
 
-    def put(sprint, slug, kind="task", after="", touches=None, merges="", text="Build it.", proof="It goes red."):
-        fields = f"Touches: {'src/' + slug + '.py' if touches is None else touches}\n" + (f"Merges: {merges}\n" if merges else "")
+    def put(sprint, slug, kind="task", after="", touches=None, merges="", for_minh="It helps him.", text="Build it.", proof="It goes red."):
+        fields = f"Touches: {'src/' + slug + '.py' if touches is None else touches}\n" + (f"Merges: {merges}\n" if merges else "") + f"For Minh: {for_minh}\n"
         with open(path(sprint, "nodes", slug + ".md"), "w") as file:
             file.write(f"kind: {kind}\nafter: {after}\n\n## Description\n{fields}{text}\n\n## Proof\n{proof}\n")
 
@@ -1100,13 +1127,15 @@ def selftest(home):
         ("a node that does not say what it touches", "store", {"touches": ""}, "needs one line 'Touches:'"),
         ("a second line of touches", "store", {"text": "Touches: src/viewer.py"}, "needs one line 'Touches:'"),
         ("a list of touches that goes on below", "store", {"touches": "src/store.py,\nsrc/viewer.py"}, "on one line"),
+        ("a node that says nothing for Minh", "store", {"for_minh": ""}, "needs one line 'For Minh:'"),
+        ("a sentence for Minh that goes on below", "store", {"for_minh": "He can play\nevery old game."}, "needs one line 'For Minh:'"),
         ("a pattern in touches", "store", {"touches": "src/*.py"}, "'src/*.py' in 'Touches:' cannot be compared"),
         ("a path from the root of the disk", "store", {"touches": "/repo/src/viewer.py"}, "'/repo/src/viewer.py' in 'Touches:' cannot be compared"),
         ("a remark in touches", "store", {"touches": "src/viewer.py (new)"}, "'src/viewer.py (new)' in 'Touches:' cannot be compared"),
         ("side by side in one folder", "store", {"touches": "src/"}, "both touch src"),
         ("side by side in one part of a file", "store", {"touches": "src/viewer.py:top"}, "both touch src/viewer.py"),
         ("side by side in one file, spelled in another way", "store", {"touches": "`./SRC/viewer.py`"}, "both touch src/viewer.py"),
-        ("a slug that is no slug", "Big_Name", {}, "A slug is lower-case words"),
+        ("a slug that is no slug", "Big_Name", {}, "a slug is lower-case words"),
         ("a node called plan", "plan", {}, "'plan' is taken by plan.md"),
     ):
         shutil.copytree(path("kaggle"), path(name := "bad-" + str(len(os.listdir(path())))))
@@ -1117,7 +1146,7 @@ def selftest(home):
     works("a plan is drawn before the start", "visualize", "kaggle")
     check("not started, 13 nodes" in open(path("kaggle", "graph.html")).read(), "and the page says that nothing has begun")
     open(path("kaggle", "nodes", "notes.txt"), "w").close()
-    refused("a file that is no node is not passed over", "plan", "kaggle", say="nodes/notes.txt: a node is a file nodes/<slug>.md")
+    refused("a file that is no node is not passed over", "plan", "kaggle", say="has 1 problem:\n  - nodes/notes.txt is no node.")
     os.remove(path("kaggle", "nodes", "notes.txt"))
 
     # ------------------------------------------------------------------ the start locks the graph
@@ -1202,6 +1231,7 @@ def selftest(home):
     refused("a moved arrow is refused", "change", "kaggle", "trainer", "--why", "x", say="'after: '. If the work cannot go on with this graph: sprint give-up")
     put("kaggle", "trainer", touches="src/store.py", text="Train the helper too.")
     put("kaggle", "extra")
+    works("a file that came later does not count", "check-open", "kaggle", say="Not in this sprint, so it does not count: nodes/extra.md.")
     refused("a new node is refused", "change", "kaggle", "extra", "--why", "x", say="the graph is locked")
     os.remove(path("kaggle", "nodes", "extra.md"))
     put("kaggle", "store", text="Something else.")
@@ -1279,7 +1309,8 @@ def selftest(home):
         check(("# trainer (task)" in out) == (args[0] == "--no-history"), f"{what} gives the nodes that were asked for", out)
     drawn = read_page("kaggle")
     check(drawn["in-time"]["label"] == "OPENED" and drawn["store"]["reviews"][0]["findings"][0]["text"] == "wrong rows"
-          and drawn["trainer"]["changes"][0] == "Minh wants the helper trained" and drawn["viewer"]["minh_said"] == "skip it, I looked",
+          and drawn["trainer"]["changes"][0] == "Minh wants the helper trained" and drawn["viewer"]["minh_said"] == "skip it, I looked"
+          and drawn["viewer"]["for_minh"] == "It helps him.",
           "the page holds every node with its history")
     steps = [(s["what"], s["agent"]) for s in drawn["store"]["steps"] if s["began"] <= s["ended"]]
     check(steps == [("BUILD", "E"), ("BUILD", "A"), ("BUILD", "G"), ("REVIEW 1", "F"), ("REVIEW 1", "B"), ("REVIEW 2", "A"), ("REVIEW 3", "C"), ("REVIEW 4", "D")],
@@ -1305,6 +1336,11 @@ def selftest(home):
     listed = works("ls shows every sprint", "ls")
     check("kaggle: closed" in listed and "slow: given up" in listed and "empty: being planned" in listed
           and "half: plan.md is missing" in listed and "DS_Store" not in listed, "ls says how each one stands", listed)
+
+    process = launch("ls")
+    process.stdout.close()
+    check(not process.stderr.read(), "a reader that leaves early makes no noise")
+    process.wait()
 
     print(f"\n{'all good' if not failed else str(len(failed)) + ' failed'}")
     return bool(failed)
@@ -1385,6 +1421,8 @@ def main():
     add_text(command("give-up", give_up, "end a sprint that cannot go on"), "--why", "the reason")
     commands.add_parser("ls", help="every sprint on this machine").set_defaults(run=list_sprints)
 
+    # End quietly when the reader of the output has gone, such as 'head'. Every command records before it prints its result.
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     args = parser.parse_args()
     if args.selftest:
         with tempfile.TemporaryDirectory(prefix="sprint-selftest-") as home:

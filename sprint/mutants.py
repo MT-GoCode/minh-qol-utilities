@@ -51,6 +51,7 @@ MUTANTS = {
     # the history is the plan
     "files-are-the-plan": ("self.recorded if self.started else self.drafts", "self.drafts", "whatever the files say"),
     "silent-edits": ("        if unrecorded:", "        if False:", "an edit stops nothing else"),
+    "silent-stranger": ("            if strangers:", "            if False:", "a file that came later does not count"),
     "edited-node-goes-on": ("        if slug in self.edited:", "        if False:", "an edit has to be recorded"),
     "closed-file-counts": (" and s not in self.closed()]", "]", "its file means nothing any more"),
     "edit-stops-readers": ("        sprint.node(args.slug)\n", "        sprint.unedited_node(args.slug)\n", "an edit does not stop a reader"),
@@ -67,6 +68,8 @@ MUTANTS = {
     "touches-on-two-lines": ('if listed.endswith(","):', "if False:", "a list of touches that goes on below"),
     "touches-pattern": (r'r"[\s*]"', r'r"[\s]"', "a pattern in touches"),
     "touches-remark": (r'r"[\s*]"', r'r"[*]"', "a remark in touches"),
+    "for-minh-missing": ("if len(for_minh) != 1:", "if False:", "a node that says nothing for Minh"),
+    "for-minh-is-cut": (r"(\S.*[.?!])", r"(\S.*)", "a sentence for Minh that goes on below"),
     "touches-missing": ("if len(lines) != 1:", "if len(lines) > 1:", "does not say what it touches"),
     "touches-twice": ("if len(lines) != 1:", "if not lines:", "a second line of touches"),
     "touches-from-the-disk": ('touched.startswith(("/", "~", ".."))', "False", "a path from the root of the disk"),
@@ -92,6 +95,7 @@ MUTANTS = {
     "goal-without-check-open": ("- Run sprint check-open", "- Run it", "what to run on the way"),
     "draft-looks-started": ('state = f"not started', 'state = f"running', "the page says that nothing has begun"),
     "page-without-a-time": (", as of {show_minute(until)}", "", "the page says when it was drawn"),
+    "noisy-pipe": ("signal.signal(signal.SIGPIPE, signal.SIG_DFL)", "pass", "a reader that leaves early"),
     "page-breaks": ('.replace("<", "\\\\u003c")', "", "does not break the page"),
     "ls-trips-over-a-file": ("if not os.path.isdir(sprint_dir(name)):\n            continue", "if False:\n            continue", "ls says how each one stands"),
 }
