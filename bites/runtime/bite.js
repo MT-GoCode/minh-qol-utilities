@@ -75,6 +75,13 @@
   // SVG user units, whatever moves, zooms or hides the svg. A <foreignObject> cannot do this: WebKit paints
   // its content without the viewBox scale.
   const layers = new Map();
+  // The WebKit in Bites.app leaves the page's own scale out of getScreenCTM's a to d, and not out of e and f. fit()
+  // measures what is missing: 1 in a browser that has it.
+  let unseen = 1;
+  function screenCTM(svg) {
+    const m = svg.getScreenCTM();
+    return new DOMMatrix([m.a * unseen, m.b * unseen, m.c * unseen, m.d * unseen, m.e, m.f]);
+  }
   function svgLayer(svg) {
     if (!layers.has(svg)) {
       layers.set(svg, el('div', 'bite-svg-layer'));
@@ -84,7 +91,7 @@
     return layers.get(svg);
   }
   function place(svg) {
-    const host = svg.closest('section'), m = svg.getScreenCTM(), h = host.getBoundingClientRect(), k = h.width / host.offsetWidth;
+    const host = svg.closest('section'), m = screenCTM(svg), h = host.getBoundingClientRect(), k = h.width / host.offsetWidth;
     let opacity = 1;
     for (let n = svg; n !== host; n = n.parentElement) opacity *= getComputedStyle(n).opacity;
     Object.assign(layers.get(svg).style, {
@@ -511,7 +518,7 @@
   function spot({ target: n, clientX, clientY }) {
     const svg = n.closest('svg');
     if (!svg || n.closest('.katex')) return '';
-    const p = new DOMPoint(clientX, clientY).matrixTransform(svg.getScreenCTM().inverse()), box = svg.getAttribute('viewBox');
+    const p = new DOMPoint(clientX, clientY).matrixTransform(screenCTM(svg).inverse()), box = svg.getAttribute('viewBox');
     return ` at (${+p.x.toPrecision(3)}, ${+p.y.toPrecision(3)}) in its svg${box ? `, viewBox ${box}` : ''}`;
   }
 
@@ -672,6 +679,10 @@
   function fit() {
     const k = Math.min(innerWidth, innerHeight) / SHORT;
     Object.assign(document.body.style, { width: `${innerWidth / k}px`, height: `${innerHeight / k}px`, transform: `scale(${k})` });
+    const probe = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    document.body.append(probe);
+    unseen = k / probe.getScreenCTM().a;
+    probe.remove();
   }
   const loaded = `${innerWidth} ${innerHeight}`;
   let settle;
