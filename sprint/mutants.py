@@ -91,10 +91,12 @@ MUTANTS = {
     "unread-line": ("    if stray:", "    if False:", "a line that nobody would read"),
     "one-fault-at-a-time": ("    if lost or not nodes:\n        return problems + lost", "    if problems or not nodes:\n        return problems\n    if lost:\n        return lost", "beside another fault"),
     # what it shows
+    "closed-looks-current": ('print(f"{REFERENCE_ONLY}\\nClosed', 'print(f"Closed', "says that a closed task is only for reference"),
+    "open-looks-closed": ('        if progress.stage == "DONE":\n            print(f"{REF', '        if True:\n            print(f"{REF', "an open task is not only for reference"),
     "reviewer-sees-rounds": ("sprint.started and not args.slug and not args.no_history", "sprint.started", "gives no stages, rounds"),
     "tossed-is-hidden": ('elif f["verdict"] == "toss" and', "elif False and", "gives what was turned down"),
     "silent-waits": ('        if progress.stage == "WAITS":\n            print(', "        if False:\n            print(", "what the rest waits for"),
-    "goal-without-check-open": ("- Run sprint check-open", "- Run it", "what to run on the way"),
+    "goal-without-the-briefing": ("Its commands are sprint check-open {name}, and", "Its command is", "what to do on the way"),
     "draft-looks-started": ('state = f"not started', 'state = f"running', "the page says that nothing has begun"),
     "page-without-a-time": (", as of {show_minute(until)}", "", "the page says when it was drawn"),
     "noisy-pipe": ("signal.signal(signal.SIGPIPE, signal.SIG_DFL)", "pass", "a reader that leaves early"),

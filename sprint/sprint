@@ -37,6 +37,9 @@ KINDS = {
 # These make code, so they close only after a review.
 BUILDS = ("task", "loop")
 
+# Stands on every closed node, because its text stays as it was when it closed, even when the code moves on.
+REFERENCE_ONLY = "Reference only. The code is the truth."
+
 PLAN_SECTIONS = {
     "Goal": "What Minh wants, in his words. What makes or breaks it comes first.",
     "Rules": "What holds for the whole sprint: his rules, his worries, what he settled.",
@@ -554,9 +557,7 @@ The goal is to be able to say this truthfully, word for word:
 {close_statement}
 
 - The plan: sprint print-plan {name}
-- Run sprint check-open {name} to see which subtasks are open now and can start already. Don't start one if it has been discovered that something has to be proven first.
-- Run sprint visualize {name} and show it to Minh.
-- The sprint CLI is dumb. Don't follow it blindly, your own judgement comes first: stop or hold parallel work when something new makes it wrong.
+- Whenever this reaches you, follow "The sprint briefing" in Running a Sprint. Its commands are sprint check-open {name}, and sprint visualize {name}, whose page you show to Minh.
 GOAL
 )" """.rstrip())
 
@@ -634,8 +635,8 @@ def print_plan(args):
                     print(f"Turned down ({f['level']}): {f['text']}")
         for why in progress.changes:
             print(f"Changed after the start: {why}")
-        if progress.proof:
-            print(f"Closed with: {progress.proof}")
+        if progress.stage == "DONE":
+            print(f"{REFERENCE_ONLY}\nClosed with: {progress.proof}")
         if progress.minh_said:
             print(f"Closed without the review that was due, because Minh said: {progress.minh_said}")
         print(f"\n## Description\n{node.description}\n\n## Proof\n{node.proof}\n")
@@ -883,7 +884,8 @@ def visualize(args):
     path = os.path.join(sprint_dir(args.name), "graph.html")
     with open(path, "w") as file:
         # Without any '<', no text of a node can end the script tag it stands in.
-        file.write(PAGE.replace("{{data}}", json.dumps(data).replace("<", "\\u003c")))
+        page = PAGE.replace("{{reference_only}}", REFERENCE_ONLY)
+        file.write(page.replace("{{data}}", json.dumps(data).replace("<", "\\u003c")))
     print(f"{path}\nIn T3: html_preview with this path, then html_render with the contentHeight it returns.")
 
 
@@ -967,6 +969,7 @@ function showNode(n, shape) {
   const close = el("button", "", "Close"); close.onclick = () => { panel.hidden = true; };
   const waitsFor = n.stage === "WAITS" ? n.after.map(i => nodes[i]).filter(p => !isDone(p)) : [];
   panel.replaceChildren(close, el("h2", "", n.slug + ": " + stageAndAgent(n)),
+    ...(isDone(n) ? [el("p", "", "{{reference_only}}")] : []),
     ...part("Waits for", waitsFor.map(p => p.slug + " (" + stageAndAgent(p) + ")").join("\n")), ...part("Stopped because", n.stopped_because),
     ...(isBegun(n) ? part("Time", [...n.steps.map(s => s.what + " by " + s.agent + ": " + duration(s.began, s.ended)),
       "From start to " + (isDone(n) ? "close: " : "now: ") + duration(n.steps[0].began, n.closed_at)].join("\n")) : []),
@@ -1154,7 +1157,7 @@ def selftest(home):
     # ------------------------------------------------------------------ the start locks the graph
     refused("nothing starts before the sprint does", "start-subtask", "kaggle", "store", "A", say="has not started")
     out = works("start prints the goal with the close statement", "start", "kaggle", say="word for word:\n\nClose statement text.")
-    check("Run sprint check-open kaggle" in out and "Run sprint visualize kaggle" in out, "and with what to run on the way", out)
+    check('"The sprint briefing"' in out and "sprint check-open kaggle, and sprint visualize kaggle" in out, "and with what to do on the way", out)
     refused("a second start is refused", "start", "kaggle", say="started already")
     out = works("check-open names every root", "check-open", "kaggle",
                 say="Can start now: engine (task), live-play (task), machines (task), store (task), traces (task), trainer (task), viewer (task)")
@@ -1219,7 +1222,8 @@ def selftest(home):
     # ------------------------------------------------------------------ texts may change, the graph may not
     refused("a change of nothing is refused, and nobody is told to give up", "change", "kaggle", "trainer", "--why", "x", say="the same as before. Edit the file first\n")
     put("kaggle", "trainer", touches="src/viewer.py", text="Train the helper too.")
-    works("an edit does not stop a reader, who gets the recorded text", "print-plan", "kaggle", "trainer", say="Build it.")
+    out = works("an edit does not stop a reader, who gets the recorded text", "print-plan", "kaggle", "trainer", say="Build it.")
+    check(REFERENCE_ONLY not in out, "the text of an open task is not only for reference", out)
     refused("an edit has to be recorded before its node goes on", "start-subtask", "kaggle", "trainer", "A", say="sprint change kaggle trainer")
     refused("a change that makes two tasks clash is refused", "change", "kaggle", "trainer", "--why", "x", say="both touch")
     put("kaggle", "viewer", touches="src/page.py", text="Show the helper.")
@@ -1307,6 +1311,7 @@ def selftest(home):
           "and Minh's word, and what changed", out)
     for what, args in (("print-plan of one node", ("store",)), ("print-plan --no-history", ("--no-history",))):
         out = works(f"{what} gives the text and the goal", "print-plan", "kaggle", *args, say="Goal text.")
+        check(REFERENCE_ONLY in out, f"{what} says that a closed task is only for reference", out)
         check("Turned down (M): two names because one is gone" in out and "It goes red." in out, f"{what} gives what was turned down", out)
         check(not re.search("wrong rows|Review 1|REVIEW|: CLOSED|a comment", out), f"{what} gives no stages, rounds or other findings", out)
         check(("# trainer (task)" in out) == (args[0] == "--no-history"), f"{what} gives the nodes that were asked for", out)
