@@ -211,7 +211,7 @@ def parse_node(slug, text, problems):
                 f"repo, such as mad/README.md. Remarks go below")
 
     # A sentence that goes on in the next line would be cut on the page, so ask for its end.
-    for_minh = re.findall(r"(?m)^For Minh:[ \t]*(\S.*[.?!])[ \t]*$", description)
+    for_minh = re.findall(r"""(?m)^For Minh:[ \t]*(\S.*[.?!]["')”’]?)[ \t]*$""", description)
     if len(for_minh) != 1:
         say("its description needs one line 'For Minh:' with one whole sentence, up to its full stop, that says what this "
             "gives him")
@@ -869,7 +869,8 @@ def visualize(args):
                       "description": node.description, "for_minh": node.for_minh, "proof": node.proof,
                       "stage": p.stage, "label": p.label(), "agent": p.agent(), "steps": p.steps, "reviews": p.reviews,
                       "changes": p.changes, "closed_with": p.proof, "minh_said": p.minh_said, "closed_at": p.closed_at,
-                      "stopped_because": p.stopped_because})
+                      "stopped_because": p.stopped_because,
+                      "review_because": p.reason_to_review() if p.stage == "REVIEWED" else ""})
     # The page is a snapshot: whatever goes on is counted up to 'until'.
     until = sprint.ended["at"] if sprint.ended else read_clock()
     if sprint.started:
@@ -953,7 +954,8 @@ if (!sprint.is_over) {
   const canStart = nodes.filter(n => n.stage === "CAN START").map(n => n.slug).join(", ");
   document.getElementById("open").append(
     ...[...nodes.filter(isLeft), ...nodes.filter(isInHand)].map(n => el("div", "row", el("span", "", isInHand(n) ? n.agent : "–"), el("span", isLeft(n) ? "nobody" : "", n.label),
-      el("b", "", n.slug), el("time", "", nodeDuration(n)), el("p", "", n.for_minh), ...(n.stopped_because ? [el("p", "", "Stopped: " + n.stopped_because)] : []))),
+      el("b", "", n.slug), el("time", "", nodeDuration(n)), el("p", "", n.for_minh), ...(n.stopped_because ? [el("p", "", "Stopped: " + n.stopped_because)] : []),
+      ...(n.review_because ? [el("p", "", "Another agent has to review it: " + n.review_because)] : []))),
     ...(canStart ? [el("div", "row", el("span", "", "–"), el("span", "", "CAN START"), el("b", "", canStart))] : []));
 }
 
@@ -1091,7 +1093,7 @@ def selftest(home):
         put_plan(sprint, Debt="")
         for slug in ("engine", "machines", "store", "traces", "trainer", "live-play", "viewer"):
             put(sprint, slug)
-        put(sprint, "in-time", "gate", "engine", "gpu")
+        put(sprint, "in-time", "gate", "engine", "gpu", for_minh='Can it say "I win."')
         put(sprint, "whole-path", "loop", "engine, machines, store, traces, trainer, live-play", merges="the parts of one chain")
         put(sprint, "make-games", "run", "in-time, whole-path", "gpu")
         put(sprint, "train", "run", "make-games", "gpu")
@@ -1187,6 +1189,7 @@ def selftest(home):
     works("a review closes with counts", *review, "--H", "fix: wrong rows", "--M", "toss: two names because one is gone",
           "--L", "fix: a comment", "--L", "fix: a name", say="found 1 H, 1 M, 2 L, and fixed 3.")
     works("check-open names the task that nobody holds", "check-open", "kaggle", say="Nobody holds store: NEEDS REVIEW 2, and B had it last")
+    check(read_page("kaggle")["store"]["review_because"] == "its last round had to fix H: wrong rows", "the page says why it needs a review")
     refused("a task whose last review fixed a high stays open", "close-subtask", "kaggle", "store", "--proof", "x", say="H: wrong rows")
     refused("the one who fixed may not review", "start-subtask-review", "kaggle", "store", "B", say="goes to another agent")
     works("round 2", "start-subtask-review", "kaggle", "store", "A", say="REVIEW 2 by A")
