@@ -209,6 +209,12 @@ enum Lockdown {
 
     // ---- resolution + profile URL helpers ----
 
+    /// Needs root: mDNSResponder ignores an unprivileged HUP.
+    static func flushDNSCache() {
+        Proc.run("/usr/bin/dscacheutil", ["-flushcache"], quiet: true)
+        Proc.run("/usr/bin/killall", ["-HUP", "mDNSResponder"], quiet: true)
+    }
+
     /// Resolve through the SYSTEM resolver (mDNSResponder → DoH → NextDNS), not `dig`. Used by status,
     /// selftest, and the arm safety guard.
     static func resolvesSystem(_ host: String = "apple.com") -> Bool {

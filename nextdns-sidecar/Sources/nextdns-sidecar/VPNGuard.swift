@@ -136,8 +136,7 @@ enum VPNGuard {
         Proc.run("/bin/launchctl", args, quiet: true)
         // mDNSResponder caches the resolver config; without this the change lands only on the next
         // network event.
-        Proc.run("/usr/bin/dscacheutil", ["-flushcache"], quiet: true)
-        Proc.run("/usr/bin/killall", ["-HUP", "mDNSResponder"], quiet: true)
+        Lockdown.flushDNSCache()
         return true
     }
 }

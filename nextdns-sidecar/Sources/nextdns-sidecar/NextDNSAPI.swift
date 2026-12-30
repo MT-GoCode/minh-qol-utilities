@@ -73,11 +73,15 @@ struct NextDNSAPI {
 
     struct Result { let ok: Bool; let add: Int; let rm: Int }
 
+    // Both verbs flush: macOS keeps the old answer for its TTL (300s from NextDNS), so without it the
+    // change is live at NextDNS but not on this Mac.
+
     /// block <d>: DELETE allowlist/<d> then POST denylist {"id":d,"active":true}. Only ever tightens.
     func block(_ d: String) -> Result {
         let body = "{\"id\":\"\(d)\",\"active\":true}"
         let rm  = callRetry("DELETE", "\(NextDNSAPI.apiBase)\(profile)/allowlist/\(d)", body: nil)
         let add = callRetry("POST",   "\(NextDNSAPI.apiBase)\(profile)/denylist",       body: body)
+        Lockdown.flushDNSCache()
         return Result(ok: okAdd(add), add: add, rm: rm)
     }
 
@@ -86,6 +90,7 @@ struct NextDNSAPI {
         let body = "{\"id\":\"\(d)\",\"active\":true}"
         let rm  = callRetry("DELETE", "\(NextDNSAPI.apiBase)\(profile)/denylist/\(d)", body: nil)
         let add = callRetry("POST",   "\(NextDNSAPI.apiBase)\(profile)/allowlist",     body: body)
+        Lockdown.flushDNSCache()
         return Result(ok: okAdd(add), add: add, rm: rm)
     }
 }
