@@ -70,6 +70,7 @@ sudo ./demonlock/register-recommended-spares.sh
 | **browser-blitz** | drive your **real, logged-in Chrome** with `agent-browser`: a shim impersonates a Chrome CDP endpoint over an MV3 extension, and each agent session is fenced to its own tab group; `browser-blitz` CLI | `./browser-blitz/browser-blitz/install.sh` | no |
 | **pacemaker** | turn a silent long-running command into one that pings you: run it under Monitor and it detaches the job, stays quiet under 60s, then reports elapsed, silence, and whatever the job has written since the last ping. Survives Monitor expiry; `--attach` resumes. **Also runs on Linux.** | `./pacemaker/install.sh` | no |
 | **irreproachable** | keep a T3 Code thread working toward a goal: one service; goal prompts after 1m idle, steers every 30m, each taken as the thread's next turn if it is busy; agents acknowledge every message, and a goal whose agent cannot act goes dormant until it can (`irreproachable revive`). The agent ends it with `irreproachable clear`. **Also runs on Linux.** | `./irreproachable/install.sh` | no |
+| **sprint** | hold the plan of a big job as a graph of tasks, gates and runs, and refuse the steps that would break it: building on open work, reviewing your own work, closing with a high or medium left; `sprint visualize` draws it. **Also runs on Linux.** | `./sprint/install.sh` | no |
 | **gitas** | one git identity manager: per-account name/email/PAT in one 0600 file, routed automatically by remote URL (authorship *and* auth from the same trigger). All GitHub over HTTPS+PAT — no keys, no `gh auth`. **Also runs on Linux.** | `./gitas/install.sh <accounts.ini>` | no |
 | **bites** | small visual explanations for agents: one HTML file per bite (d3, SVG, three.js, p5, TikZ, matplotlib, all with LaTeX) built into a standalone click-through page, checked in headless WebKit with a screenshot per beat; `bites` CLI + Bites.app (tabs, `bite://` links). Agents use the `bites` skill. | `./bites/setup.sh` | no |
 
@@ -77,7 +78,7 @@ sudo ./demonlock/register-recommended-spares.sh
 `npm i -g t3`, and on a Mac the app with `brew install --cask t3-code`), `./scripts/setup-t3.sh` (`--connect` on
 machines other devices must reach) makes the machine a host: T3's own background service (`t3 service install`:
 a LaunchAgent on macOS, a systemd user unit with linger on Linux), the environment named after the mad machine
-folder, T3's Claude instance wired to the doctrine by `mad update`, pacemaker and irreproachable installed, the
+folder, T3's Claude instance wired to the doctrine by `mad update`, pacemaker, irreproachable and sprint installed, the
 desktop app turned into a client of the service, and a check thread that proves the doctrine reached Claude.
 Idempotent. Restart the server with `t3 service restart`; remove it with `t3 service uninstall`.
 

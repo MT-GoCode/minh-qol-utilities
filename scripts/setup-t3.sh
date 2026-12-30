@@ -9,7 +9,7 @@
 #   2. environment name      the mad machine folder (mac-work-2, ox-dev, ...): the name delegate_task targets.
 #   3. --connect             T3 Connect, so other machines and devices reach this one (a sign-in link, once).
 #   4. mad update            writes T3's Claude instance: Minh's binary, prompt, settings and tools.
-#   5. pacemaker, irreproachable  their installers.
+#   5. pacemaker, irreproachable, sprint  their installers.
 #   6. proof                 a Claude thread must quote Minh's doctrine, have REPL, and not have Agent.
 #   7. desktop app (macOS)   a client only: the service owns ~/.t3, and the app refuses a home another server
 #                            holds, so its own server is turned off and it is paired to the service, once.
@@ -40,6 +40,7 @@ if [ "$CONNECT" = 1 ]; then t3 up --connect --yes; ok "T3 Connect on"; fi
 "$HOME/.local/bin/mad" update
 "$HERE/pacemaker/install.sh"
 "$HERE/irreproachable/install.sh"
+"$HERE/sprint/install.sh"
 
 P="$(mktemp -d)"
 git -C "$P" init -q && git -C "$P" -c user.name=t3 -c user.email=t3@setup commit -q --allow-empty -m init
