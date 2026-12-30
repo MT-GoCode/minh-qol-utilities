@@ -10,7 +10,7 @@ locks the graph. From then on `sprint` keeps the history, and says no to what a 
 - closing a task while its last review still had to fix a high or a medium, or while no reviewer has read its text as it is
   now. Only Minh's own words skip that, and they are kept
 - two nodes that can run side by side and touch the same file or machine. It compares only the words behind `Touches:`, so
-  each thing is one word, and paths go from the root of the repo
+  each thing is one word, and paths go from the root of the repo. `tests/test_live.py:training` is one part of a file
 - a graph that changes after the start, or a description that changes without a reason
 
 Before the start the files are the plan. After it the history is, and the files are only drafts: an edit counts once

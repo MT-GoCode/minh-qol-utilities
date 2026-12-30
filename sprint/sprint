@@ -53,6 +53,7 @@ after: store, machines
 ## Description
 Touches: training/qwen.py, tests/test_training.py, gpu
 Merges: what comes together here, and what could clash
+One plain sentence that says what this gives Minh, because his page shows it.
 What it builds, and how.
 
 ## Proof
@@ -140,10 +141,14 @@ def read_drafts(name):
     texts, plan_path = {}, os.path.join(sprint_dir(name), "plan.md")
     if os.path.exists(plan_path):
         texts["plan"] = open(plan_path).read()
-    for path in sorted(glob.glob(os.path.join(glob.escape(sprint_dir(name)), "nodes", "*.md"))):
-        slug = os.path.basename(path)[:-len(".md")]
-        # A node called 'plan' would replace plan.md here. Keep its folder in the name, and parse_node refuses it.
-        texts["nodes/plan" if slug == "plan" else slug] = open(path).read()
+    folder = os.path.join(sprint_dir(name), "nodes")
+    for path in filter(os.path.isfile, sorted(glob.glob(os.path.join(glob.escape(folder), "**"), recursive=True))):
+        file = os.path.relpath(path, folder)
+        if file.endswith(".md") and file != "plan.md":
+            texts[file[:-len(".md")]] = open(path).read()
+        else:
+            # This is no node. Keep its folder in the name, so that parse_node refuses it and nobody misses it.
+            texts["nodes/" + file] = ""
     return texts
 
 
@@ -159,7 +164,7 @@ def parse_node(slug, text, problems):
     """Return the Node in one text, and add what is wrong with it to problems."""
     say = lambda what: problems.append(f"{slug}: {what}")
     if not SLUG.fullmatch(slug):
-        say("a slug is lower-case words joined by '-', and 'plan' is taken by plan.md")
+        say("a node is a file nodes/<slug>.md. A slug is lower-case words joined by '-', and 'plan' is taken by plan.md")
     top, sections = split_sections(slug, text, ["Description", "Proof"], problems)
 
     head, stray = {}, []
@@ -189,15 +194,15 @@ def parse_node(slug, text, problems):
             "and what could clash")
 
     # Bring what it touches into one spelling, because two nodes are compared by these words alone.
-    line = re.search(r"(?m)^Touches:[ \t]*(\S.*?)[ \t]*$", description)
-    if not line:
-        say("its description needs a line 'Touches:' with the files and scarce things it uses, or 'nothing'")
-    listed = line[1].replace("`", "").lower() if line else ""
+    lines = re.findall(r"(?m)^Touches:[ \t]*(\S.*?)[ \t]*$", description)
+    if len(lines) != 1:
+        say("its description needs one line 'Touches:' with the files and scarce things it uses, or 'nothing'")
+    listed = lines[0].replace("`", "").lower() if lines else ""
     if listed.endswith(","):
         say("the list in 'Touches:' has to stand on one line")
     touches = tuple(posixpath.normpath(t.strip()) for t in listed.split(",") if t.strip() not in ("", "nothing"))
     for touched in touches:
-        if re.search(r"[\s*]", touched) or touched == ".":
+        if re.search(r"[\s*]", touched) or touched == "." or touched.startswith(("/", "~", "..")):
             say(f"'{touched}' in 'Touches:' cannot be compared. Write each thing as one word, such as gpu, "
                 f"chrome-profile or a path from the root of the repo. Remarks go below")
     return Node(slug, kind, after, description, sections.get("Proof", ""), touches)
@@ -279,7 +284,8 @@ def find_problems(plan, closed=()):
                            if is_overlap(a, b)})
             if both:
                 problems.append(f"{one} and {other} can run side by side, but both touch {', '.join(both)}. Put one "
-                                f"after the other, or cut them so that they do not touch")
+                                f"after the other, cut them so that they do not touch, or let each name its own part, "
+                                f"such as tests/test_live.py:training, or gpu-1 and gpu-2 for two machines")
     return problems
 
 
@@ -760,10 +766,11 @@ def open_gate(args):
 def change(args):
     """Record edited texts, all in one line of the history, because one decision often reaches several nodes."""
     sprint = open_running_sprint(args.name, changing=args.slugs)
+    way_out = f"If the work cannot go on with this graph: sprint give-up {args.name} --why ..."
     problems = []
     for slug in args.slugs:
         if slug not in sprint.recorded:
-            problems.append(f"{slug}: there is no such node, and the graph is locked since the start")
+            problems.append(f"{slug}: there is no such node, and the graph is locked since the start. {way_out}")
         elif slug in sprint.closed():
             problems.append(f"{slug}: it is closed, so its recorded text stays as it is")
         elif slug not in sprint.drafts:
@@ -777,11 +784,10 @@ def change(args):
             old, new = sprint.plan.nodes[slug], plan.nodes[slug]
             if (old.kind, set(old.after)) != (new.kind, set(new.after)):
                 problems.append(f"{slug}: its kind and its arrows are locked since the start. Put back "
-                                f"'kind: {old.kind}' and 'after: {', '.join(old.after)}'")
+                                f"'kind: {old.kind}' and 'after: {', '.join(old.after)}'. {way_out}")
         problems = problems or find_problems(plan, sprint.closed())
     if problems:
-        refuse("this change cannot be recorded:", *[f"  - {p}" for p in problems],
-               f"If the work cannot go on with this graph: sprint give-up {args.name} --why ...")
+        refuse("this change cannot be recorded:", *[f"  - {p}" for p in problems])
 
     sprint.record("change", texts=texts, why=args.why)
     for slug in texts:
@@ -796,6 +802,9 @@ def close(args):
     left = [f"{s} ({p.label()})" for s, p in sprint.progress.items() if p.stage != "DONE"]
     if left:
         refuse(f"{args.name} cannot be closed. Not finished: {', '.join(left)}")
+    if "plan" in sprint.edited:
+        refuse(f"plan.md was edited. Record it first, because nothing can be recorded after the close: "
+               f"sprint change {args.name} plan --why ...")
     sprint.record("close")
     print(f"{args.name} is closed. Say this to Minh, if every word of it is true:\n\n"
           f"{sprint.plan.sections['Close statement']}")
@@ -845,8 +854,12 @@ def visualize(args):
                       "stopped_because": p.stopped_because})
     # The page is a snapshot: whatever goes on is counted up to 'until'.
     until = sprint.ended["at"] if sprint.ended else read_clock()
+    if sprint.started:
+        state = f"{len(sprint.closed())} of {len(nodes)} closed, as of {show_minute(until)}"
+    else:
+        state = f"not started, {len(nodes)} nodes"
     data = {"name": args.name, "nodes": nodes, "changes": sprint.plan_changes,
-            "state": sprint.end_text() or f"{len(sprint.closed())} of {len(nodes)} closed, as of {show_minute(until)}",
+            "state": sprint.end_text() or state,
             "began": sprint.history[0]["at"] if sprint.started else "", "until": until}
     path = os.path.join(sprint_dir(args.name), "graph.html")
     with open(path, "w") as file:
@@ -940,19 +953,23 @@ function showNode(n) {
 
 // Mermaid places the shapes and arrows. The colors and the names under the shapes are put on afterwards,
 // because a name inside a shape would make every shape another size.
-const SHAPE = { task: "circle", loop: "circle", gate: "rect", run: "tri" }, isNarrow = innerWidth < 520;
+const SHAPE = { task: "circle", loop: "circle", gate: "rect", run: "tri" };
 const FILL = { WAITS: "var(--waits)", "CAN START": "transparent", WORK: "var(--hand)", REVIEW: "var(--hand)", REVIEWED: "var(--nobody)", STOPPED: "var(--nobody)", DONE: "var(--closed)" };
 const stageLine = n => !isBegun(n) || isDone(n) ? "" : stageAndAgent(n);
 // About 7 pixels per letter. The names and stages stand under the shapes, so the shapes keep that much distance.
 const nameWidth = 7 * Math.max(...nodes.flatMap(n => [n.slug.length, stageLine(n).length]));
+// Draw from left to right only if the names can still be read that way, and from top to bottom otherwise.
+const depths = [];
+for (const n of nodes) depths.push(1 + Math.max(0, ...n.after.map(i => depths[i])));
+const isTall = Math.max(...depths) * (nameWidth + 40) * 0.75 > innerWidth;
 // A circle is as wide as its label, and six blanks make it as large as the squares and triangles.
 const blank = n => "&nbsp;".repeat(SHAPE[n.kind] === "circle" ? 6 : 1);
-const source = "flowchart " + (isNarrow ? "TB" : "LR") + "\n" +
+const source = "flowchart " + (isTall ? "TB" : "LR") + "\n" +
   nodes.map((n, i) => "n" + i + '@{ shape: ' + SHAPE[n.kind] + ', label: "' + blank(n) + '" }').join("\n") + "\n" +
   nodes.flatMap((n, i) => n.after.map(a => "n" + a + " --> n" + i)).join("\n");
 async function draw() {
   const ink = getComputedStyle(document.body).color;
-  mermaid.initialize({ startOnLoad: false, theme: "base", flowchart: { nodeSpacing: isNarrow ? nameWidth : 60, rankSpacing: isNarrow ? 60 : nameWidth, padding: 7, useMaxWidth: false },
+  mermaid.initialize({ startOnLoad: false, theme: "base", flowchart: { nodeSpacing: isTall ? nameWidth : 60, rankSpacing: isTall ? 60 : nameWidth, padding: 7, useMaxWidth: false },
     themeCSS: ".flowchart-link { stroke: " + ink + " !important; opacity: .4; } .marker { fill: " + ink + " !important; stroke: none !important; }" });
   graph.innerHTML = (await mermaid.render("m", source)).svg;
   const svg = graph.querySelector("svg");
@@ -1080,20 +1097,28 @@ def selftest(home):
         ("a node without a proof", "store", {"proof": ""}, "needs text under '## Proof'"),
         ("a section that stands there twice", "store", {"proof": "Red.\n## Proof\nGreen."}, "more than one section '## Proof'"),
         ("a line that nobody would read", "store", {"after": "\nUse the old schema."}, "move this: Use the old schema."),
-        ("a node that does not say what it touches", "store", {"touches": ""}, "needs a line 'Touches:'"),
+        ("a node that does not say what it touches", "store", {"touches": ""}, "needs one line 'Touches:'"),
+        ("a second line of touches", "store", {"text": "Touches: src/viewer.py"}, "needs one line 'Touches:'"),
         ("a list of touches that goes on below", "store", {"touches": "src/store.py,\nsrc/viewer.py"}, "on one line"),
         ("a pattern in touches", "store", {"touches": "src/*.py"}, "'src/*.py' in 'Touches:' cannot be compared"),
+        ("a path from the root of the disk", "store", {"touches": "/repo/src/viewer.py"}, "'/repo/src/viewer.py' in 'Touches:' cannot be compared"),
         ("a remark in touches", "store", {"touches": "src/viewer.py (new)"}, "'src/viewer.py (new)' in 'Touches:' cannot be compared"),
         ("side by side in one folder", "store", {"touches": "src/"}, "both touch src"),
         ("side by side in one part of a file", "store", {"touches": "src/viewer.py:top"}, "both touch src/viewer.py"),
         ("side by side in one file, spelled in another way", "store", {"touches": "`./SRC/viewer.py`"}, "both touch src/viewer.py"),
-        ("a slug that is no slug", "Big_Name", {}, "a slug is lower-case words"),
+        ("a slug that is no slug", "Big_Name", {}, "A slug is lower-case words"),
         ("a node called plan", "plan", {}, "'plan' is taken by plan.md"),
     ):
         shutil.copytree(path("kaggle"), path(name := "bad-" + str(len(os.listdir(path())))))
         put(name, slug, **damage)
         refused(f"plan refuses {what}", "plan", name, say=say)
         works(f"print-plan still shows a draft with {what}", "print-plan", name, say="This plan does not hold yet")
+
+    works("a plan is drawn before the start", "visualize", "kaggle")
+    check("not started, 13 nodes" in open(path("kaggle", "graph.html")).read(), "and the page says that nothing has begun")
+    open(path("kaggle", "nodes", "notes.txt"), "w").close()
+    refused("a file that is no node is not passed over", "plan", "kaggle", say="nodes/notes.txt: a node is a file nodes/<slug>.md")
+    os.remove(path("kaggle", "nodes", "notes.txt"))
 
     # ------------------------------------------------------------------ the start locks the graph
     refused("nothing starts before the sprint does", "start-subtask", "kaggle", "store", "A", say="has not started")
@@ -1131,7 +1156,7 @@ def selftest(home):
     refused("a finding needs a verdict", *review, "--H", "wrong rows", "--M", "none", "--L", "none", say="has to begin with")
     refused("a toss needs a reason", *review, "--H", "none", "--M", "toss: two names", "--L", "none", say="because")
     works("a review closes with counts", *review, "--H", "fix: wrong rows", "--M", "toss: two names because one is gone",
-          "--L", "fix: a comment", "fix: a name", say="found 1 H, 1 M, 2 L, and fixed 3.")
+          "--L", "fix: a comment", "--L", "fix: a name", say="found 1 H, 1 M, 2 L, and fixed 3.")
     works("check-open names the task that nobody holds", "check-open", "kaggle", say="Nobody holds store: NEEDS REVIEW 2, and B had it last")
     refused("a task whose last review fixed a high stays open", "close-subtask", "kaggle", "store", "--proof", "x", say="H: wrong rows")
     refused("the one who fixed may not review", "start-subtask-review", "kaggle", "store", "B", say="goes to another agent")
@@ -1151,6 +1176,7 @@ def selftest(home):
     refused("Minh's word is not kept when no review is due", "close-subtask", "kaggle", "store", "--proof", "x", "--minh-said", "go on",
             say="no review of store is due")
     refused("a proof may not be empty", "close-subtask", "kaggle", "store", "--proof", " ", say="--proof: has to say something")
+    refused("a proof that is typed twice is not half lost", "close-subtask", "kaggle", "store", "--proof", "41 green", "--proof", "live", say="--proof was typed twice")
     works("the task closes with its proof", "close-subtask", "kaggle", "store", "--proof", "41 tests green", say="store: CLOSED")
     refused("a closed task never opens again", "start-subtask", "kaggle", "store", "C", say="never opens again")
 
@@ -1159,7 +1185,7 @@ def selftest(home):
             say="in-time (WAITS), whole-path (WAITS)")
 
     # ------------------------------------------------------------------ texts may change, the graph may not
-    refused("a change of nothing is refused", "change", "kaggle", "trainer", "--why", "x", say="the same as before")
+    refused("a change of nothing is refused, and nobody is told to give up", "change", "kaggle", "trainer", "--why", "x", say="the same as before. Edit the file first\n")
     put("kaggle", "trainer", touches="src/viewer.py", text="Train the helper too.")
     works("an edit does not stop a reader, who gets the recorded text", "print-plan", "kaggle", "trainer", say="Build it.")
     refused("an edit has to be recorded before its node goes on", "start-subtask", "kaggle", "trainer", "A", say="sprint change kaggle trainer")
@@ -1173,7 +1199,7 @@ def selftest(home):
     put("kaggle", "trainer", proof="")
     refused("a change that empties a proof is refused", "change", "kaggle", "trainer", "--why", "x", say="needs text under '## Proof'")
     put("kaggle", "trainer", after="viewer")
-    refused("a moved arrow is refused", "change", "kaggle", "trainer", "--why", "x", say="its arrows are locked")
+    refused("a moved arrow is refused", "change", "kaggle", "trainer", "--why", "x", say="'after: '. If the work cannot go on with this graph: sprint give-up")
     put("kaggle", "trainer", touches="src/store.py", text="Train the helper too.")
     put("kaggle", "extra")
     refused("a new node is refused", "change", "kaggle", "extra", "--why", "x", say="the graph is locked")
@@ -1260,6 +1286,9 @@ def selftest(home):
           "the page knows when every step of a task began and ended", str(steps))
 
     # ------------------------------------------------------------------ the two ends
+    put_plan("kaggle", Debt="Buy a disk.", Close="Nine games won.")
+    refused("the sprint does not close on an old statement", "close", "kaggle", say="plan.md was edited. Record it first")
+    put_plan("kaggle", Debt="Buy a disk.", Close="Ten games won.")
     out = works("close prints the close statement", "close", "kaggle", say="Ten games won.")
     check("Buy a disk." in out and "ten are enough" in out, "and the debt, and what changed in the plan", out)
     refused("a closed sprint never opens again", "check-open", "kaggle", say="never opens again")
@@ -1293,6 +1322,15 @@ def filled_text(text):
     return text.strip()
 
 
+class OnlyOnce(argparse.Action):
+    """Store the value, and refuse the option when it is typed twice, because argparse would drop the first one."""
+
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{option_string} was typed twice. Put everything into one")
+        setattr(namespace, self.dest, value)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="sprint", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1310,6 +1348,9 @@ def main():
         sub.add_argument("slug", help="the node")
         return sub
 
+    def add_text(sub, option, help, required=True):
+        sub.add_argument(option, type=filled_text, action=OnlyOnce, required=required, help=help)
+
     command("create", create, "make the files of a new sprint")
     command("plan", check_plan, "check the plan, and list everything that is wrong with it")
     show = command("print-plan", print_plan, "print the whole plan with its progress, or what an agent needs for one node")
@@ -1324,26 +1365,24 @@ def main():
                                                "run needs one only when it showed a bug in closed code"),
     ):
         node_command(name, function, help).add_argument("agent", type=agent_name, help="one or two capital letters")
-    node_command("stop-subtask", stop_subtask, "take a node out of its agent's hands: a build, a review, a try or a run").add_argument(
-        "--why", type=filled_text, required=True, help="the reason")
+    stop = node_command("stop-subtask", stop_subtask, "take a node out of its agent's hands: a build, a review, a try or a run")
+    add_text(stop, "--why", "the reason")
     review = node_command("close-subtask-review", close_review, "end a round, when its fixes are in: what was found, fixed and tossed")
     for level, word in (("H", "high"), ("M", "medium"), ("L", "low")):
-        review.add_argument(f"--{level}", nargs="+", required=True, metavar="FINDING",
+        review.add_argument(f"--{level}", nargs="+", action="extend", required=True, metavar="FINDING",
                             help=f"each {word} finding as 'fix: <finding>' (also when it was solved another way) "
                                  f"or 'toss: <finding> because <reason>', or none")
     finish = node_command("close-subtask", close_subtask, "close a reviewed task or loop, or a finished run")
-    finish.add_argument("--proof", type=filled_text, required=True, help="what ran and what it showed")
-    finish.add_argument("--minh-said", type=filled_text,
-                        help="his own words, when he skips the review that is due. Only for a task or a loop")
+    add_text(finish, "--proof", "what ran and what it showed")
+    add_text(finish, "--minh-said", "his own words, when he skips the review that is due. Only for a task or a loop", required=False)
     gate = node_command("open-gate", open_gate, "record that a gate's question was answered with yes")
-    gate.add_argument("--proof", type=filled_text, required=True, help="what was measured, against which line")
+    add_text(gate, "--proof", "what was measured, against which line")
     edit = command("change", change, "record that texts were edited after the start. One decision is one change")
     edit.add_argument("slugs", metavar="slug", nargs="+", help="every node that was edited for it, and 'plan' for plan.md")
-    edit.add_argument("--why", type=filled_text, required=True, help="the reason")
+    add_text(edit, "--why", "the reason")
     command("visualize", visualize, "draw the graph as a page that can be clicked")
     command("close", close, "end a sprint whose nodes are all closed")
-    command("give-up", give_up, "end a sprint that cannot go on").add_argument(
-        "--why", type=filled_text, required=True, help="the reason")
+    add_text(command("give-up", give_up, "end a sprint that cannot go on"), "--why", "the reason")
     commands.add_parser("ls", help="every sprint on this machine").set_defaults(run=list_sprints)
 
     args = parser.parse_args()
