@@ -9,12 +9,15 @@ work itself: judgement stays with the agent.
     ~/.sprint/<name>/
         plan.md           the goal, the rules, the notes, the debt and the close statement
         nodes/<slug>.md   one node. The file name is the slug
-        history.jsonl     everything since 'sprint start', one line each. Every state is read from it
+        history.jsonl     everything since 'sprint start', one line each, the texts of the plan too
         graph.html        the last picture that 'sprint visualize' made
+
+Before the start the files are the plan. After it the history is, and the files are only drafts:
+an edit counts once 'sprint change' has recorded it.
 """
 from __future__ import annotations
 
-import argparse, datetime, fcntl, json, os, re, sys
+import argparse, datetime, fcntl, glob, json, os, posixpath, re, shutil, subprocess, sys, tempfile
 from dataclasses import dataclass, field
 
 HOME = os.path.expanduser("~/.sprint")
@@ -22,11 +25,17 @@ HOME = os.path.expanduser("~/.sprint")
 SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 AGENT = re.compile(r"[A-Z]{1,2}")
 
-# What a node can be. A task is built, reviewed in rounds and proven. A loop is a task that repeats
-# inside itself, such as autoresearch. A gate asks a question whose answer may be no. A run executes
-# finished code and makes something, such as a training run.
-KINDS = ("task", "loop", "gate", "run")
-REVIEWED = ("task", "loop")
+# What a node can be, with its label while somebody works on it, and after a review that had nothing to fix.
+# A task is built, reviewed in rounds and proven. A loop is a task that repeats inside itself, such as autoresearch.
+# A gate asks a question whose answer may be no. A run executes finished code and makes something, such as a training run.
+KINDS = {
+    "task": ("BUILD", "CAN CLOSE"),
+    "loop": ("BUILD", "CAN CLOSE"),
+    "gate": ("TRYING", "CAN TRY AGAIN"),
+    "run": ("RUNNING", "CAN RUN AGAIN"),
+}
+# These make code, so they close only after a review.
+BUILDS = ("task", "loop")
 
 PLAN_SECTIONS = {
     "Goal": "What Minh wants, in his words. What makes or breaks it comes first.",
@@ -63,20 +72,23 @@ class Node:
     slug: str
     kind: str
     after: tuple
-    text: str
     description: str
     proof: str
     touches: tuple
-    """Files, folders and scarce things, as written. 'file:part' is one part of a file."""
+    """Files, folders and scarce things, in one spelling. 'file:part' is one part of a file."""
 
 
 @dataclass(frozen=True)
 class Plan:
-    name: str
     text: str
+    """All of plan.md."""
+
     sections: dict
     nodes: dict
     """Slug to Node, sorted by slug."""
+
+    problems: tuple
+    """What is wrong with the texts themselves. find_problems adds what is wrong with the graph."""
 
     def ancestors(self, slug):
         """Return every node that this one stands on, directly or not."""
@@ -87,6 +99,18 @@ class Plan:
                 found.add(parent)
                 todo += self.nodes[parent].after
         return found
+
+    def unmerged_tasks(self, slug):
+        """Return the tasks whose work reaches this node, directly or through gates and runs, unless one of them
+        already stands on the other. Two or more mean that nobody has merged them yet."""
+        reached, todo = set(), list(self.nodes[slug].after)
+        while todo:
+            parent = todo.pop()
+            if self.nodes[parent].kind in BUILDS:
+                reached.add(parent)
+            else:
+                todo += self.nodes[parent].after
+        return sorted(t for t in reached if not any(t in self.ancestors(other) for other in reached))
 
     def layers(self):
         """Return the slugs in layers, each node in the first one after all it waits for.
@@ -104,25 +128,49 @@ class Plan:
 
     def merges(self, slug):
         """Whether work from several nodes comes together in this one, so its review checks the merge."""
-        return self.nodes[slug].kind in REVIEWED and len(self.nodes[slug].after) > 1
+        return self.nodes[slug].kind in BUILDS and len(self.nodes[slug].after) > 1
 
 
 def sprint_dir(name):
     return os.path.join(HOME, name)
 
 
-def split_sections(text, titles):
-    """Return the text under each '## title' line. A title that is missing is missing in the result."""
+def read_drafts(name):
+    """Return slug to text as the files stand now, with plan.md under 'plan'. A missing file is left out."""
+    texts, plan_path = {}, os.path.join(sprint_dir(name), "plan.md")
+    if os.path.exists(plan_path):
+        texts["plan"] = open(plan_path).read()
+    for path in sorted(glob.glob(os.path.join(glob.escape(sprint_dir(name)), "nodes", "*.md"))):
+        slug = os.path.basename(path)[:-len(".md")]
+        # A node called 'plan' would replace plan.md here. Keep its folder in the name, and parse_node refuses it.
+        texts["nodes/plan" if slug == "plan" else slug] = open(path).read()
+    return texts
+
+
+def split_sections(where, text, titles, problems):
+    """Return the text above the first '## title' line, and title to the text under it."""
     parts = re.split(r"(?m)^## (" + "|".join(map(re.escape, titles)) + r")[ \t]*$", text)
-    return dict(zip(parts[1::2], (body.strip() for body in parts[2::2])))
+    found = parts[1::2]
+    problems += [f"{where}: has more than one section '## {title}'" for title in titles if found.count(title) > 1]
+    return parts[0], dict(zip(found, (body.strip() for body in parts[2::2])))
 
 
 def parse_node(slug, text, problems):
-    """Return the Node in one file, and add what is wrong with it to problems."""
+    """Return the Node in one text, and add what is wrong with it to problems."""
     say = lambda what: problems.append(f"{slug}: {what}")
-    if not SLUG.fullmatch(slug) or slug == "plan":
+    if not SLUG.fullmatch(slug):
         say("a slug is lower-case words joined by '-', and 'plan' is taken by plan.md")
-    head = dict(re.findall(r"(?m)^(kind|after):[ \t]*(.*?)[ \t]*$", text.split("## ", 1)[0]))
+    top, sections = split_sections(slug, text, ["Description", "Proof"], problems)
+
+    head, stray = {}, []
+    for line in filter(str.strip, top.splitlines()):
+        match = re.fullmatch(r"(kind|after):[ \t]*(.*?)[ \t]*", line)
+        if match and match[1] not in head:
+            head[match[1]] = match[2]
+        else:
+            stray.append(line)
+    if stray:
+        say(f"above '## Description' stand only one 'kind:' and one 'after:', so move this: {stray[0]}")
     kind = head.get("kind", "")
     if kind not in KINDS:
         say(f"'kind: {kind}' on top has to be one of {', '.join(KINDS)}")
@@ -131,20 +179,43 @@ def parse_node(slug, text, problems):
     after = tuple(s.strip() for s in head.get("after", "").split(",") if s.strip())
     if len(set(after)) < len(after):
         say("names the same slug twice in 'after'")
-    parts = split_sections(text, ["Description", "Proof"])
+
     for title in ("Description", "Proof"):
-        if not parts.get(title):
+        if not sections.get(title):
             say(f"needs text under '## {title}'")
-    description = parts.get("Description", "")
-    touches = re.search(r"(?m)^Touches:[ \t]*(\S.*)$", description)
-    if not touches:
-        say("its description needs a line 'Touches:' with the files and scarce things it uses, or 'nothing'")
-    if kind in REVIEWED and len(after) > 1 and not re.search(r"(?m)^Merges:[ \t]*\S", description):
+    description = sections.get("Description", "")
+    if kind in BUILDS and len(after) > 1 and not re.search(r"(?m)^Merges:[ \t]*\S", description):
         say("waits for several nodes, so its description needs a line 'Merges:' that says what comes together here "
             "and what could clash")
-    named = [t.strip() for t in touches.group(1).split(",")] if touches else []
-    return Node(slug, kind, after, text, description, parts.get("Proof", ""),
-                tuple(t.rstrip("/") for t in named if t and t != "nothing"))
+
+    # Bring what it touches into one spelling, because two nodes are compared by these words alone.
+    line = re.search(r"(?m)^Touches:[ \t]*(\S.*?)[ \t]*$", description)
+    if not line:
+        say("its description needs a line 'Touches:' with the files and scarce things it uses, or 'nothing'")
+    listed = line[1].replace("`", "").lower() if line else ""
+    if listed.endswith(","):
+        say("the list in 'Touches:' has to stand on one line")
+    touches = tuple(posixpath.normpath(t.strip()) for t in listed.split(",") if t.strip() not in ("", "nothing"))
+    for touched in touches:
+        if "*" in touched or touched == ".":
+            say(f"'{touched}' in 'Touches:' cannot be compared. Name the files or the folder")
+    return Node(slug, kind, after, description, sections.get("Proof", ""), touches)
+
+
+def parse_plan(texts):
+    """Return the Plan in these texts."""
+    problems = [] if "plan" in texts else ["plan.md is missing"]
+    text = texts.get("plan", "")
+    _, sections = split_sections("plan.md", text, list(PLAN_SECTIONS), problems)
+    for title, hint in PLAN_SECTIONS.items():
+        if title not in sections:
+            problems.append(f"plan.md: the section '## {title}' is missing")
+        elif hint and sections[title] in ("", hint):
+            problems.append(f"plan.md: '## {title}' is still empty. {hint}")
+    nodes = {slug: parse_node(slug, texts[slug], problems) for slug in sorted(texts) if slug != "plan"}
+    if not nodes:
+        problems.append("there are no nodes yet. Each one is a file nodes/<slug>.md")
+    return Plan(text, sections, nodes, tuple(problems))
 
 
 def find_circle(plan):
@@ -159,23 +230,25 @@ def find_circle(plan):
     return walk[walk.index(walk[-1]):][::-1]
 
 
-def overlap(one, other):
-    """Whether two 'Touches' entries mean the same thing, or one lies inside the other."""
+def is_overlap(one, other):
+    """Return whether two things that nodes touch are the same, or one lies inside the other."""
     outer, inner = sorted((one, other), key=len)
     return inner == outer or inner.startswith((outer + "/", outer + ":"))
 
 
-def find_graph_problems(plan, closed=()):
-    """Return what is wrong with the graph as a whole. Nodes in closed cannot clash with anything any more."""
-    problems, nodes = [], plan.nodes
-    for node in nodes.values():
-        problems += [f"{node.slug}: waits for {p}, which does not exist" for p in node.after if p not in nodes]
-    if problems:
-        return problems
+def find_problems(plan, closed=()):
+    """Return everything that is wrong with the plan. Nodes in closed cannot clash with anything any more."""
+    problems, nodes = list(plan.problems), plan.nodes
+
+    # Without a whole graph there is nothing more to check.
+    lost = [f"{node.slug}: waits for {p}, which does not exist" for node in nodes.values() for p in node.after
+            if p not in nodes]
+    if lost or not nodes:
+        return problems + lost
     circle = find_circle(plan)
     if circle:
-        return ["the graph runs in a circle: " + " > ".join(circle)
-                + ". Work that repeats is one node of kind loop"]
+        return problems + ["the graph runs in a circle: " + " > ".join(circle)
+                           + ". Work that repeats is one node of kind loop"]
     stands_on = {slug: plan.ancestors(slug) for slug in nodes}
 
     ends = [s for s in nodes if not any(s in n.after for n in nodes.values())]
@@ -190,10 +263,11 @@ def find_graph_problems(plan, closed=()):
             if through:
                 problems.append(f"{slug}: already waits for {parent} through {through[0]}, so take {parent} out of "
                                 f"'after'")
-        tasks = [p for p in node.after if nodes[p].kind in REVIEWED]
-        if node.kind not in REVIEWED and len(tasks) > 1:
-            problems.append(f"{slug}: a {node.kind} may wait for one task, not for {len(tasks)} ({', '.join(tasks)}). "
-                            f"Put a task in between that merges them, so that the merge is reviewed")
+        unmerged = plan.unmerged_tasks(slug)
+        if node.kind in ("gate", "run") and len(unmerged) > 1:
+            problems.append(f"{slug}: the work of {', '.join(unmerged)} comes together in this {node.kind}, but no task "
+                            f"has merged it, so nobody has reviewed the merge. Let one task wait for all of them, and "
+                            f"let {slug} wait for that task")
 
     slugs = [s for s in nodes if s not in closed]
     for i, one in enumerate(slugs):
@@ -201,31 +275,11 @@ def find_graph_problems(plan, closed=()):
             if one in stands_on[other] or other in stands_on[one]:
                 continue
             both = sorted({min(a, b, key=len) for a in nodes[one].touches for b in nodes[other].touches
-                           if overlap(a, b)})
+                           if is_overlap(a, b)})
             if both:
                 problems.append(f"{one} and {other} can run side by side, but both touch {', '.join(both)}. Put one "
                                 f"after the other, or cut them so that they do not touch")
     return problems
-
-
-def read_plan(name):
-    """Return the Plan as its files stand now, and every problem in it."""
-    folder, problems = sprint_dir(name), []
-    text = open(os.path.join(folder, "plan.md")).read()
-    sections = split_sections(text, list(PLAN_SECTIONS))
-    for title, hint in PLAN_SECTIONS.items():
-        if title not in sections:
-            problems.append(f"plan.md: the section '## {title}' is missing")
-        elif hint and sections[title] in ("", hint):
-            problems.append(f"plan.md: '## {title}' is still empty. {hint}")
-    nodes = {}
-    for file in sorted(os.listdir(os.path.join(folder, "nodes"))):
-        if file.endswith(".md"):
-            slug = file[:-len(".md")]
-            nodes[slug] = parse_node(slug, open(os.path.join(folder, "nodes", file)).read(), problems)
-    if not nodes:
-        problems.append(f"there are no nodes yet. Each one is a file {short(folder)}/nodes/<slug>.md")
-    return Plan(name, text, sections, nodes), problems
 
 
 # ------------------------------------------------------------------------------------- the history
@@ -235,45 +289,66 @@ def read_plan(name):
 class Progress:
     """How far one node is."""
 
+    kind: str
+
     stage: str = "WAITS"
-    """WAITS or CAN START. Then BUILD, REVIEW and REVIEWED for a task or loop, TRYING for a gate, RUNNING for a run.
-    REVIEW is a whole round: the review, the greenlight and the fixes. CLOSED at the end, or OPENED for a gate."""
+    """WAITS, CAN START, WORK, REVIEW, REVIEWED or DONE. REVIEW is a whole round: the review, the greenlight and the
+    fixes. In REVIEWED the round is over and nobody holds the node."""
 
     steps: list = field(default_factory=list)
-    """One {what, agent, began, ended} per build, round, try or run. ended is '' while it goes on."""
+    """One {what, agent, began, ended} per start and round. ended is '' while it goes on."""
 
-    result: str = ""
+    worked_on_it: set = field(default_factory=set)
+    """Who changed its work since the last round ended, with the reviewer of that round. They may not review it."""
+
+    reviews: list = field(default_factory=list)
+    """One {agent, findings} per finished round. A finding is {level, verdict, text}."""
+
+    changes: list = field(default_factory=list)
+    """Why its text was changed after the start."""
+
+    is_changed_since_review: bool = False
+    """Whether its text changed after the last review began, so that no reviewer has read it as it is now."""
+
+    proof: str = ""
     """The proof line it was closed with."""
+
+    minh_said: str = ""
+    """Minh's words, if it was closed on them although a review was due."""
 
     closed_at: str = ""
 
-    reviews: list = field(default_factory=list)
-    """One {agent, findings} per finished review. A finding is {level, verdict, text}."""
-
-    changes: list = field(default_factory=list)
-    """Why its description or proof was changed after the start."""
-
-    def done(self):
-        return self.stage in ("CLOSED", "OPENED")
-
-    def in_hand(self):
-        return self.stage in ("BUILD", "REVIEW", "TRYING", "RUNNING")
-
     def agent(self):
-        """Who holds it now, or worked on it last."""
+        """Return who holds it now, or worked on it last."""
         return self.steps[-1]["agent"] if self.steps else ""
 
-    def fixed_highs_and_mediums(self):
-        """The highs and mediums that the last round fixed. While there are any, another agent has to look again."""
-        last = self.reviews[-1]["findings"] if self.reviews else []
-        return [f for f in last if f["verdict"] == "fix" and f["level"] in "HM"]
+    def reason_to_review(self):
+        """Return why another agent has to review it before it can go on, or '' if nobody has to."""
+        fixed = [f"{f['level']}: {f['text']}" for f in (self.reviews[-1]["findings"] if self.reviews else [])
+                 if f["verdict"] == "fix" and f["level"] in "HM"]
+        if fixed:
+            return "its last round had to fix " + " | ".join(fixed)
+        if self.kind not in BUILDS:
+            return ""
+        if not self.reviews:
+            return "it was never reviewed"
+        if self.stage == "WORK":
+            return "it was started again after its last review"
+        if self.is_changed_since_review:
+            return "its text changed after its last review began"
+        return ""
 
     def label(self):
-        """What to call its stage, such as 'REVIEW 2'."""
+        """Return what to call its stage, such as 'REVIEW 2'."""
+        at_work, after_review = KINDS[self.kind]
+        if self.stage == "WORK":
+            return at_work
         if self.stage == "REVIEW":
             return f"REVIEW {len(self.reviews) + 1}"
         if self.stage == "REVIEWED":
-            return f"NEEDS REVIEW {len(self.reviews) + 1}" if self.fixed_highs_and_mediums() else "CAN CLOSE"
+            return f"NEEDS REVIEW {len(self.reviews) + 1}" if self.reason_to_review() else after_review
+        if self.stage == "DONE":
+            return "OPENED" if self.kind == "gate" else "CLOSED"
         return self.stage
 
 
@@ -282,51 +357,55 @@ def read_history(name):
     return [json.loads(line) for line in open(path)] if os.path.exists(path) else []
 
 
+def read_recorded_texts(history):
+    """Return slug to text as the history has it: the texts of the start, and every change since."""
+    texts = {}
+    for event in history:
+        texts.update(event.get("texts", {}))
+    return texts
+
+
 def read_progress(plan, history):
     """Return slug to Progress, worked out from the history alone."""
-    progress = {slug: Progress() for slug in plan.nodes}
+    progress = {slug: Progress(node.kind) for slug, node in plan.nodes.items()}
     for event in history:
-        what, node = event["event"], progress.get(event.get("slug"))
-        if node is None:
+        if event["event"] == "change":
+            for node in (progress[slug] for slug in event["texts"] if slug != "plan"):
+                node.changes.append(event["why"])
+                node.is_changed_since_review = True
+        if "slug" not in event:
             continue
-        if what == "change":
-            node.changes.append(event["why"])
-            continue
-        # Everything else ends the step that was going on.
+        node = progress[event["slug"]]
+
+        # Every step ends the one before it.
         if node.steps and not node.steps[-1]["ended"]:
             node.steps[-1]["ended"] = event["at"]
-        if what == "close-subtask-review":
-            node.stage = "REVIEWED"
+        if event["event"] == "start-subtask":
+            # Who takes over in the middle joins the ones before. After a round the work begins anew.
+            node.worked_on_it = {event["agent"]} | (node.worked_on_it if node.stage == "WORK" else set())
+            node.stage = "WORK"
+        elif event["event"] == "start-subtask-review":
+            node.stage, node.is_changed_since_review = "REVIEW", False
+        elif event["event"] == "close-subtask-review":
+            node.stage, node.worked_on_it = "REVIEWED", {node.agent()}
             node.reviews.append({"agent": node.agent(), "findings": event["findings"]})
-        elif what in ("close-subtask", "open-gate"):
-            node.stage = "OPENED" if what == "open-gate" else "CLOSED"
-            node.result, node.closed_at = event["proof"], event["at"]
         else:
-            by_kind = {"gate": "TRYING", "run": "RUNNING"}
-            node.stage = "REVIEW" if what == "start-subtask-review" else by_kind.get(plan.nodes[event["slug"]].kind, "BUILD")
+            node.stage, node.proof, node.closed_at = "DONE", event["proof"], event["at"]
+            node.minh_said = event["minh_said"]
+        if "agent" in event:
             node.steps.append({"what": node.label(), "agent": event["agent"], "began": event["at"], "ended": ""})
+
     for slug, node in progress.items():
-        if node.stage == "WAITS" and all(p in progress and progress[p].done() for p in plan.nodes[slug].after):
+        if node.stage == "WAITS" and all(p in progress and progress[p].stage == "DONE" for p in plan.nodes[slug].after):
             node.stage = "CAN START"
     return progress
-
-
-def graph_of(plan):
-    return {slug: {"kind": n.kind, "after": sorted(n.after)} for slug, n in plan.nodes.items()}
-
-
-def texts_of(plan):
-    return {"plan": plan.text, **{slug: n.text for slug, n in plan.nodes.items()}}
 
 
 class Sprint:
     """One sprint as it stands: its plan, its history, and the lock that keeps two commands apart."""
 
-    def __init__(self, name, changing=None):
-        """Read the sprint, and refuse if its files say something else than its history.
-
-        changing is the slug whose text may differ, because the caller is about to record the change.
-        """
+    def __init__(self, name, changing=()):
+        """Read the sprint, and say which drafts are not recorded, except those in changing."""
         if not SLUG.fullmatch(name):
             refuse(f"'{name}' is no name for a sprint. Use lower-case words joined by '-'")
         if not os.path.isdir(sprint_dir(name)):
@@ -334,39 +413,38 @@ class Sprint:
         self.name = name
         self.lock = os.open(sprint_dir(name), os.O_RDONLY)
         fcntl.flock(self.lock, fcntl.LOCK_EX)
-        self.plan, self.problems = read_plan(name)
         self.history = read_history(name)
-        self.ended = next((e for e in self.history if e["event"] in ("close", "give-up")), None)
         self.started = bool(self.history) and self.history[0]["event"] == "start"
-        if self.started and not self.ended:
-            self.compare_with_history(changing)
+        self.ended = next((e for e in self.history if e["event"] in ("close", "give-up")), None)
+        self.drafts, self.recorded = read_drafts(name), read_recorded_texts(self.history)
+        self.plan = parse_plan(self.recorded if self.started else self.drafts)
         self.progress = read_progress(self.plan, self.history)
+        self.plan_changes = [e["why"] for e in self.history if e["event"] == "change" and "plan" in e["texts"]]
+        self.edited = []
+        if self.started and not self.ended:
+            self.edited = [s for s in sorted({*self.drafts, *self.recorded})
+                           if self.drafts.get(s) != self.recorded.get(s)]
+        unrecorded = [s for s in self.edited if s not in changing]
+        if unrecorded:
+            print(f"Not recorded yet, so it does not count: {', '.join(unrecorded)}. "
+                  f"To record it: sprint change {name} {' '.join(unrecorded)} --why ...", file=sys.stderr)
 
-    def compare_with_history(self, changing):
-        locked = self.history[0]["graph"]
-        if graph_of(self.plan) != locked:
-            now = graph_of(self.plan)
-            moved = sorted(s for s in {*locked, *now} if locked.get(s) != now.get(s))
-            refuse(f"the graph is locked since the start, and these nodes differ from it: {', '.join(moved)}.",
-                   "Put their slug, 'kind' and 'after' back. If the work cannot go on with this graph: "
-                   f"sprint give-up {self.name} --why ...")
-        recorded = dict(self.history[0]["texts"])
-        recorded.update({e["slug"]: e["text"] for e in self.history if e["event"] == "change"})
-        edited = [s for s, text in texts_of(self.plan).items() if text != recorded[s] and s != changing]
-        if edited:
-            refuse(*[f"the text of {s} was edited. Record it first: sprint change {self.name} {s} --why ..."
-                     for s in edited])
+    def closed(self):
+        return [s for s, p in self.progress.items() if p.stage == "DONE"]
 
-    def must_run(self):
-        if self.ended:
-            refuse(f"{self.name} ended on {self.ended['at'][:16]} ({self.ended['event']}). It never opens again")
-        if not self.started:
-            refuse(f"{self.name} has not started. First: sprint start {self.name}")
+    def end_text(self):
+        """Return how and when it ended, or '' if it did not."""
+        if not self.ended:
+            return ""
+        when = self.ended["at"][:16].replace("T", " ")
+        return f"given up on {when}: {self.ended['why']}" if self.ended["event"] == "give-up" else f"closed on {when}"
 
     def node(self, slug):
-        self.must_run()
+        """Return the Node and its Progress. Refuse one that does not exist, or whose edit is not recorded."""
         if slug not in self.plan.nodes:
             refuse(f"{self.name} has no node {slug}. It has: {', '.join(self.plan.nodes)}")
+        if slug in self.edited:
+            refuse(f"the text of {slug} was edited. Record it first: sprint change {self.name} {slug} --why ...")
         return self.plan.nodes[slug], self.progress[slug]
 
     def record(self, event, **facts):
@@ -382,7 +460,18 @@ class Sprint:
 
     def missing(self, slug):
         """Return what this node still waits for, each with its stage."""
-        return [f"{p} ({self.progress[p].label()})" for p in self.plan.nodes[slug].after if not self.progress[p].done()]
+        return [f"{p} ({self.progress[p].label()})" for p in self.plan.nodes[slug].after
+                if self.progress[p].stage != "DONE"]
+
+
+def open_running_sprint(name, changing=()):
+    """Return the Sprint, or refuse if it has not started or is over."""
+    sprint = Sprint(name, changing)
+    if sprint.ended:
+        refuse(f"{name} was {sprint.end_text()}. It never opens again")
+    if not sprint.started:
+        refuse(f"{name} has not started. First: sprint start {name}")
+    return sprint
 
 
 # ------------------------------------------------------------------------------------- the commands
@@ -399,8 +488,25 @@ def count(findings):
 
 
 def print_what_can_start(sprint):
-    can_start = [f"{s} ({sprint.plan.nodes[s].kind})" for s, p in sprint.progress.items() if p.stage == "CAN START"]
+    can_start = [f"{s} ({p.kind})" for s, p in sprint.progress.items() if p.stage == "CAN START"]
     print("Can start now: " + (", ".join(can_start) or "nothing"))
+
+
+def print_goal(name, close_statement):
+    print(f"""
+The goal to register, if Minh agreed to one:
+
+irreproachable new "$(cat <<'GOAL'
+The goal is to be able to say this truthfully, word for word:
+
+{close_statement}
+
+- The plan: sprint print-plan {name}
+- Run sprint check-open {name} to see which subtasks are open now and can start already. Don't start one if it has been discovered that something has to be proven first.
+- Run sprint visualize {name} and show it to Minh.
+- The sprint CLI is dumb. Don't follow it blindly, your own judgement comes first: stop or hold parallel work when something new makes it wrong.
+GOAL
+)" """.rstrip())
 
 
 def create(args):
@@ -414,12 +520,12 @@ def create(args):
         file.write("\n".join(f"## {title}\n{hint}\n" for title, hint in PLAN_SECTIONS.items()))
     print(f"Fill in {short(folder)}/plan.md, and write one file {short(folder)}/nodes/<slug>.md per node:\n")
     print(NODE_EXAMPLE)
-    print(f"kind is {', '.join(KINDS[:-1])} or {KINDS[-1]}. 'Merges:' is only for a task that waits for several nodes.\n"
+    print(f"kind is one of {', '.join(KINDS)}. 'Merges:' is only for a task that waits for several nodes.\n"
           f"Then check it: sprint plan {args.name}")
 
 
 def refuse_a_bad_plan(sprint):
-    problems = sprint.problems or find_graph_problems(sprint.plan)
+    problems = find_problems(sprint.plan, sprint.closed())
     if problems:
         refuse(f"the plan of {sprint.name} has {len(problems)} problem{'s' * (len(problems) > 1)}:",
                *[f"  - {p}" for p in problems])
@@ -440,110 +546,101 @@ def check_plan(args):
 def print_plan(args):
     """Print the whole plan with its progress. With a slug, print what an agent needs to work on that one node.
 
-    A reviewer reads that second form, so it leaves out the rounds so far. It names only the highs and mediums that
-    were turned down, because the next reviewer has to know why.
+    A reviewer reads one node, or all of them with --no-history. Both leave out the stages, the rounds and the findings,
+    so that it looks with fresh eyes. They name only the highs and mediums that were turned down, because the next
+    reviewer has to know why.
     """
     sprint = Sprint(args.name)
-    plan = sprint.plan
-    if args.slug and args.slug not in plan.nodes:
-        refuse(f"{args.name} has no node {args.slug}. It has: {', '.join(plan.nodes)}")
-    print(f"# Sprint {args.name}\n\n{plan.text.strip()}\n")
+    plan, with_history = sprint.plan, sprint.started and not args.slug and not args.no_history
+    if args.slug:
+        sprint.node(args.slug)
+    print(f"# Sprint {args.name}\n")
+    if sprint.ended:
+        print(f"It was {sprint.end_text()}\n")
+    print(f"{plan.text.strip()}\n")
+    for why in sprint.plan_changes:
+        print(f"plan.md was changed after the start: {why}\n")
+
     in_order = [s for layer in plan.layers() for s in layer]
-    slugs = [args.slug] if args.slug else in_order + [s for s in plan.nodes if s not in in_order]
-    for slug in slugs:
+    for slug in [args.slug] if args.slug else in_order + [s for s in plan.nodes if s not in in_order]:
         node, progress = plan.nodes[slug], sprint.progress[slug]
-        print(f"# {slug} ({node.kind})" + ("" if args.slug else f": {progress.label()}")
-              + (f" by {progress.agent()}" if progress.steps and not args.slug else ""))
-        waits = [f"{p} ({sprint.progress[p].label()})" if p in sprint.progress else p for p in node.after]
-        print("Waits for: " + (", ".join(waits) or "nothing"))
+        print(f"# {slug} ({node.kind})" + (f": {progress.label()}" if with_history else "")
+              + (f" by {progress.agent()}" if with_history and progress.steps else ""))
+        print("Waits for: " + (", ".join(node.after) or "nothing"))
         if plan.merges(slug):
             print("It is a merge: its review checks that what comes together here fits.")
         for number, review in enumerate(progress.reviews, 1):
-            if args.slug:
-                print("".join(f"Turned down ({f['level']}): {f['text']}\n" for f in review["findings"]
-                              if f["verdict"] == "toss" and f["level"] in "HM"), end="")
-                continue
-            print(f"Review {number} by {review['agent']}: {count(review['findings'])}")
+            if with_history:
+                print(f"Review {number} by {review['agent']}: {count(review['findings'])}")
             for f in review["findings"]:
-                print(f"  {f['level']} {f['verdict']}: {f['text']}")
+                if with_history:
+                    print(f"  {f['level']} {f['verdict']}: {f['text']}")
+                elif f["verdict"] == "toss" and f["level"] in "HM":
+                    print(f"Turned down ({f['level']}): {f['text']}")
         for why in progress.changes:
             print(f"Changed after the start: {why}")
-        if progress.result:
-            print(f"Closed with: {progress.result}")
+        if progress.proof:
+            print(f"Closed with: {progress.proof}")
+        if progress.minh_said:
+            print(f"Closed without the review that was due, because Minh said: {progress.minh_said}")
         print(f"\n## Description\n{node.description}\n\n## Proof\n{node.proof}\n")
-    if sprint.problems:
-        print(f"Not ready yet: sprint plan {args.name} lists {len(sprint.problems)} problems.")
+    if not sprint.started and find_problems(plan):
+        print(f"This plan does not hold yet: sprint plan {args.name} says why.")
 
 
 def start(args):
     sprint = Sprint(args.name)
-    if sprint.ended or sprint.started:
-        refuse(f"{args.name} was started already, on {sprint.history[0]['at'][:16]}")
+    if sprint.history:
+        refuse(f"{args.name} was {sprint.end_text() or 'started already'}")
     refuse_a_bad_plan(sprint)
-    sprint.record("start", graph=graph_of(sprint.plan), texts=texts_of(sprint.plan))
-    print(f"{args.name} has started. Its slugs, kinds and arrows are locked. A description or a proof may still change: "
-          f"edit the file, then sprint change {args.name} <slug> --why ...\n")
+    sprint.record("start", texts=sprint.drafts)
+    print(f"{args.name} has started. Its slugs, kinds and arrows are locked. A description, a proof or plan.md may still "
+          f"change: edit the files, then sprint change {args.name} <slug>... --why ...\n")
     print_what_can_start(sprint)
-    print(f"""
-The goal to register, if Minh agreed to one:
-
-irreproachable new "$(cat <<'GOAL'
-The goal is to be able to say this truthfully, word for word:
-
-{sprint.plan.sections['Close statement']}
-
-- The plan: sprint print-plan {args.name}
-- Run sprint check-open {args.name} to see which subtasks are open now and can start already. Don't start one if it has been discovered that something has to be proven first.
-- Run sprint visualize {args.name} and show it to Minh.
-- The sprint CLI is dumb. Don't follow it blindly, your own judgement comes first: stop or hold parallel work when something new makes it wrong.
-GOAL
-)" """.rstrip())
+    print_goal(args.name, sprint.plan.sections["Close statement"])
 
 
 def check_open(args):
-    sprint = Sprint(args.name)
-    sprint.must_run()
+    sprint = open_running_sprint(args.name)
     print_what_can_start(sprint)
     for slug, progress in sprint.progress.items():
-        if progress.in_hand():
-            print(f"In hand: {slug}, {progress.label()} by {progress.agent()}")
-        elif progress.stage == "REVIEWED":
+        if progress.stage == "REVIEWED":
             print(f"Nobody holds {slug}: {progress.label()}, and {progress.agent()} had it last")
+    for slug, progress in sprint.progress.items():
+        if progress.stage in ("WORK", "REVIEW"):
+            print(f"In hand: {slug}, {progress.label()} by {progress.agent()}")
     for slug, progress in sprint.progress.items():
         if progress.stage == "WAITS":
             print(f"{slug} waits for {', '.join(sprint.missing(slug))}")
 
 
-def check_agent(name):
-    if not AGENT.fullmatch(name):
-        refuse(f"'{name}' is no agent name. An agent is one or two capital letters, such as B")
-
-
 def start_subtask(args):
-    check_agent(args.agent)
-    sprint = Sprint(args.name)
+    sprint = open_running_sprint(args.name)
     node, progress = sprint.node(args.slug)
     if progress.stage == "WAITS":
         refuse(f"{args.slug} cannot start: it stands on {', '.join(sprint.missing(args.slug))}")
-    if progress.done():
-        refuse(f"{args.slug} is {progress.stage} and never opens again")
+    if progress.stage == "DONE":
+        refuse(f"{args.slug} is {progress.label()} and never opens again")
     if progress.stage == "REVIEW":
-        refuse(f"{progress.agent()} is reviewing {args.slug}. First close that review")
-    # A node that is in hand may be started again: another agent takes it over, or a run begins anew.
+        refuse(f"{progress.agent()} is reviewing {args.slug}. First close that round. If {progress.agent()} is gone, give "
+               f"the review to another agent: sprint start-subtask-review {args.name} {args.slug} <agent>")
+    if node.kind not in BUILDS and progress.reason_to_review():
+        refuse(f"{args.slug} cannot go again: {progress.reason_to_review()}. Another agent has to review that first")
+    # A node that somebody works on may be started again: another agent takes it over, or a run begins anew.
     sprint.record("start-subtask", slug=args.slug, agent=args.agent)
     print(f"{args.slug}: {sprint.progress[args.slug].label()} by {args.agent}")
 
 
 def start_review(args):
-    check_agent(args.agent)
-    sprint = Sprint(args.name)
+    sprint = open_running_sprint(args.name)
     node, progress = sprint.node(args.slug)
-    if node.kind not in REVIEWED:
-        refuse(f"{args.slug} is a {node.kind}, and only a task or a loop is reviewed")
-    if progress.stage not in ("BUILD", "REVIEW", "REVIEWED"):
-        refuse(f"{args.slug} cannot be reviewed: it is {progress.stage}")
-    if progress.agent() == args.agent:
-        refuse(f"{args.agent} held {args.slug} last ({progress.label()}). The review goes to another agent")
+    if progress.stage not in ("WORK", "REVIEW", "REVIEWED"):
+        refuse(f"{args.slug} cannot be reviewed: it is {progress.label()}")
+    if args.agent in progress.worked_on_it:
+        refuse(f"{args.agent} worked on {args.slug} itself since the last review. The review goes to another agent")
+    if progress.stage == "REVIEW" and progress.agent() == args.agent:
+        refuse(f"{args.agent} is reviewing {args.slug} already")
+    # A review that is open may be started again: another agent takes it over.
     sprint.record("start-subtask-review", slug=args.slug, agent=args.agent)
     print(f"{args.slug}: {sprint.progress[args.slug].label()} by {args.agent}")
     if sprint.plan.merges(args.slug):
@@ -568,8 +665,8 @@ def parse_findings(level, texts):
 def close_review(args):
     """End a round. The agent types this when the fixes are in, not when the findings are."""
     findings = [f for level in "HML" for f in parse_findings(level, getattr(args, level))]
-    sprint = Sprint(args.name)
-    _, progress = sprint.node(args.slug)
+    sprint = open_running_sprint(args.name)
+    node, progress = sprint.node(args.slug)
     if progress.stage != "REVIEW":
         refuse(f"{args.slug} is not in review: it is {progress.label()}")
     sprint.record("close-subtask-review", slug=args.slug, findings=findings)
@@ -577,63 +674,83 @@ def close_review(args):
     before = [count(r["findings"]) for r in progress.reviews[:-1]]
     print(f"{args.slug}: review {len(progress.reviews)} by {progress.agent()} found {count(findings)}, and fixed "
           f"{sum(f['verdict'] == 'fix' for f in findings)}." + (f" Before: {' | '.join(before)}." if before else ""))
-    print(f"It had to fix {len(progress.fixed_highs_and_mediums())} high or medium, so another agent reviews it again."
-          if progress.fixed_highs_and_mediums() else
-          f"No high or medium had to be fixed. Next: sprint close-subtask {args.name} {args.slug} --proof ...")
+    if progress.reason_to_review():
+        print(f"Another agent has to review it again: {progress.reason_to_review()}")
+    elif node.kind in BUILDS:
+        print(f"No high or medium had to be fixed. Next: sprint close-subtask {args.name} {args.slug} --proof ...")
+    else:
+        print(f"No high or medium had to be fixed. Next: sprint start-subtask {args.name} {args.slug} <agent>, "
+              f"because its proof has to come from the reviewed code")
 
 
-def finish_node(args, event, kinds, stages):
+def finish_node(args, event, kinds, minh_said=""):
     """Close a node or open a gate, and print what that makes possible."""
-    sprint = Sprint(args.name)
+    sprint = open_running_sprint(args.name)
     node, progress = sprint.node(args.slug)
     if node.kind not in kinds:
         refuse(f"{args.slug} is a {node.kind}. Use " + ("open-gate" if node.kind == "gate" else "close-subtask"))
-    if progress.stage not in stages:
-        refuse(f"{args.slug} cannot be closed: it is {progress.label()}"
-               + (", and it was never reviewed" if progress.stage == "BUILD" else ""))
-    fixed = progress.fixed_highs_and_mediums()
-    if fixed:
-        refuse(f"{args.slug} cannot be closed: its last review had to fix {len(fixed)} high or medium.",
-               *[f"  {f['level']}: {f['text']}" for f in fixed], "Another agent has to review it again")
-    if not args.proof.strip():
-        refuse("--proof has to say what ran and what it showed")
-    sprint.record(event, slug=args.slug, proof=args.proof.strip())
-    print(f"{args.slug}: {sprint.progress[args.slug].stage}")
-    if all(p.done() for p in sprint.progress.values()):
+    if minh_said and node.kind not in BUILDS:
+        refuse(f"--minh-said closes a task or a loop without the review that is due, and {args.slug} is a {node.kind}")
+    if progress.stage not in ("WORK", "REVIEWED"):
+        refuse(f"{args.slug} cannot be closed: it is {progress.label()}")
+    if progress.reason_to_review() and not minh_said:
+        refuse(f"{args.slug} cannot be closed: {progress.reason_to_review()}. Another agent has to review it")
+    if node.kind not in BUILDS and progress.stage == "REVIEWED":
+        refuse(f"{args.slug} cannot be closed: its proof has to come from the reviewed code. "
+               f"First: sprint start-subtask {args.name} {args.slug} <agent>")
+    sprint.record(event, slug=args.slug, proof=args.proof, minh_said=minh_said)
+    print(f"{args.slug}: {sprint.progress[args.slug].label()}")
+    if len(sprint.closed()) == len(sprint.progress):
         print(f"Every node is closed. Last: sprint close {args.name}")
     else:
         print_what_can_start(sprint)
 
 
 def close_subtask(args):
-    finish_node(args, "close-subtask", ("task", "loop", "run"), ("REVIEWED", "RUNNING"))
+    finish_node(args, "close-subtask", ("task", "loop", "run"), args.minh_said or "")
 
 
 def open_gate(args):
-    finish_node(args, "open-gate", ("gate",), ("TRYING",))
+    finish_node(args, "open-gate", ("gate",))
 
 
 def change(args):
-    sprint = Sprint(args.name, changing=args.slug)
-    sprint.must_run()
-    if args.slug != "plan" and sprint.node(args.slug)[1].done():
-        refuse(f"{args.slug} is closed, so its text stays as it is")
-    recorded = {**sprint.history[0]["texts"], **{e["slug"]: e["text"] for e in sprint.history if e["event"] == "change"}}
-    text = texts_of(sprint.plan)[args.slug]
-    if text == recorded[args.slug]:
-        refuse(f"the text of {args.slug} is the same as before. Edit the file first")
-    closed = [s for s, p in sprint.progress.items() if p.done()]
-    problems = sprint.problems or find_graph_problems(sprint.plan, closed)
+    """Record edited texts, all in one line of the history, because one decision often reaches several nodes."""
+    sprint = open_running_sprint(args.name, changing=args.slugs)
+    problems = []
+    for slug in args.slugs:
+        if slug not in sprint.recorded:
+            problems.append(f"{slug}: there is no such node, and the graph is locked since the start")
+        elif slug not in sprint.drafts:
+            problems.append(f"{slug}: its file is gone. sprint print-plan {args.name} shows its recorded text")
+        elif slug not in sprint.edited:
+            problems.append(f"{slug}: its text is the same as before. Edit the file first")
+        elif slug in sprint.closed():
+            problems.append(f"{slug}: it is closed, so its recorded text stays. Put its file back")
+    if not problems:
+        texts = {slug: sprint.drafts[slug] for slug in args.slugs}
+        plan = parse_plan({**sprint.recorded, **texts})
+        for slug in [s for s in texts if s != "plan"]:
+            old, new = sprint.plan.nodes[slug], plan.nodes[slug]
+            if (old.kind, set(old.after)) != (new.kind, set(new.after)):
+                problems.append(f"{slug}: its kind and its arrows are locked since the start. Put back "
+                                f"'kind: {old.kind}' and 'after: {', '.join(old.after)}'")
+        problems = problems or find_problems(plan, sprint.closed())
     if problems:
-        refuse("the plan does not hold with this change:", *[f"  - {p}" for p in problems])
-    sprint.record("change", slug=args.slug, why=args.why, text=text)
-    print(f"{args.slug}: the change is recorded")
+        refuse("this change cannot be recorded:", *[f"  - {p}" for p in problems],
+               f"If the work cannot go on with this graph: sprint give-up {args.name} --why ...")
+
+    sprint.record("change", texts=texts, why=args.why)
+    for slug in texts:
+        print(f"{slug}: the change is recorded" + ("" if slug == "plan" else f". It is {sprint.progress[slug].label()}"))
+    if plan.sections["Close statement"] != sprint.plan.sections["Close statement"]:
+        print("The close statement is another one now, so the goal has to be registered again.")
+        print_goal(args.name, plan.sections["Close statement"])
 
 
 def close(args):
-    sprint = Sprint(args.name)
-    sprint.must_run()
-    left = [f"{s} ({p.label()})" for s, p in sprint.progress.items() if not p.done()]
+    sprint = open_running_sprint(args.name)
+    left = [f"{s} ({p.label()})" for s, p in sprint.progress.items() if p.stage != "DONE"]
     if left:
         refuse(f"{args.name} cannot be closed. Not finished: {', '.join(left)}")
     sprint.record("close")
@@ -641,34 +758,37 @@ def close(args):
           f"{sprint.plan.sections['Close statement']}")
     if sprint.plan.sections["Debt"]:
         print(f"\nAnd show him the debt:\n\n{sprint.plan.sections['Debt']}")
+    if sprint.plan_changes:
+        print("\nAnd tell him what changed in plan.md after the start:\n\n" + "\n".join(sprint.plan_changes))
 
 
 def give_up(args):
     sprint = Sprint(args.name)
     if sprint.ended:
-        refuse(f"{args.name} ended already, on {sprint.ended['at'][:16]}")
+        refuse(f"{args.name} was {sprint.end_text()}")
     sprint.record("give-up", why=args.why)
     print(f"{args.name} is given up. Its plan and history stay in {short(sprint_dir(args.name))}")
 
 
 def list_sprints(args):
     for name in sorted(os.listdir(HOME)) if os.path.isdir(HOME) else []:
-        plan, history = read_plan(name)[0], read_history(name)
+        if not os.path.isdir(sprint_dir(name)):
+            continue
+        history, state = read_history(name), "being planned"
         last = history[-1]["event"] if history else ""
-        if not history:
-            state = "being planned"
-        elif last in ("close", "give-up"):
+        if last in ("close", "give-up"):
             state = {"close": "closed", "give-up": "given up"}[last]
-        else:
-            done = sum(p.done() for p in read_progress(plan, history).values())
-            state = f"running, {done} of {len(plan.nodes)} closed"
+        elif history:
+            stages = [p.stage for p in read_progress(parse_plan(read_recorded_texts(history)), history).values()]
+            state = f"running, {stages.count('DONE')} of {len(stages)} closed"
+        elif "plan" not in read_drafts(name):
+            state = "plan.md is missing"
         print(f"{name}: {state}")
 
 
 def visualize(args):
     sprint = Sprint(args.name)
-    if not sprint.plan.nodes or find_graph_problems(sprint.plan, closed=sprint.plan.nodes):
-        refuse(f"there is no graph to draw yet: sprint plan {args.name}")
+    refuse_a_bad_plan(sprint)
     order = [s for layer in sprint.plan.layers() for s in layer]
     nodes = []
     for slug in order:
@@ -676,16 +796,15 @@ def visualize(args):
         # The line for the list under the graph: the first line of the description that is not a field.
         about = [l for l in node.description.splitlines() if l.strip() and not re.match(r"(Touches|Merges):", l)]
         nodes.append({"slug": slug, "kind": node.kind, "after": [order.index(a) for a in node.after],
-                      "stage": p.stage, "label": p.label(), "agent": p.agent(), "steps": p.steps, "closed_at": p.closed_at, "result": p.result,
-                      "about": about[0] if about else "", "description": node.description, "proof": node.proof,
-                      "reviews": p.reviews, "changes": p.changes})
-    state = {"close": "closed", "give-up": "given up"}[sprint.ended["event"]] if sprint.ended else ""
-    data = json.dumps({"name": args.name, "state": state, "nodes": nodes,
-                       "began": sprint.history[0]["at"] if sprint.started else "",
-                       "ended": sprint.ended["at"] if sprint.ended else ""}).replace("</", "<\\/")
+                      "description": node.description, "about": about[0] if about else "", "proof": node.proof,
+                      "stage": p.stage, "label": p.label(), "agent": p.agent(), "steps": p.steps, "reviews": p.reviews,
+                      "changes": p.changes, "closed_with": p.proof, "minh_said": p.minh_said, "closed_at": p.closed_at})
+    data = {"name": args.name, "nodes": nodes, "changes": sprint.plan_changes, "end_text": sprint.end_text(),
+            "began": sprint.history[0]["at"] if sprint.started else "", "ended": sprint.ended["at"] if sprint.ended else ""}
     path = os.path.join(sprint_dir(args.name), "graph.html")
     with open(path, "w") as file:
-        file.write(PAGE.replace("{{data}}", data))
+        # Without any '<', no text of a node can end the script tag it stands in.
+        file.write(PAGE.replace("{{data}}", json.dumps(data).replace("<", "\\u003c")))
     print(f"{path}\nIn T3: html_preview with this path, then html_render with the contentHeight it returns.")
 
 
@@ -697,7 +816,7 @@ PAGE = r"""<!doctype html>
 <style>
 /* T3 gives a page its own colors. The second value is for a plain browser. */
 :root { color-scheme: light dark; --ink: var(--foreground, light-dark(#1c1b19, #f3f1ec)); --line: var(--border, light-dark(#dedbd3, #34373c));
-  --closed: #2c8a57; --hand: #2f6bff; --red: #d0402a; --waits: color-mix(in srgb, var(--ink) 30%, transparent); }
+  --closed: #2c8a57; --hand: #2f6bff; --nobody: #f2b134; --waits: color-mix(in srgb, var(--ink) 30%, transparent); }
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--ink); font: 14px/1.45 var(--font-sans, ui-sans-serif, system-ui, sans-serif); font-variant-numeric: tabular-nums; }
 .key, .top { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
@@ -707,8 +826,9 @@ body { margin: 0; color: var(--ink); font: 14px/1.45 var(--font-sans, ui-sans-se
 #graph { overflow-x: auto; } #graph svg { display: block; margin: 0 auto; height: auto; }
 .node { cursor: pointer; } .node:focus-visible { outline: 2px solid var(--hand); outline-offset: 4px; }
 #text { height: 260px; overflow-y: auto; border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
-.row { display: grid; grid-template-columns: 24px 128px 1fr auto; gap: 0 12px; padding: 6px 0; }
+.row { display: grid; grid-template-columns: 24px 140px 1fr auto; gap: 0 12px; padding: 6px 0; }
 .row b { grid-column: 3; } .row p { grid-column: 3 / -1; margin: 0; opacity: .75; } .row time { grid-column: 4; }
+.nobody { background: var(--nobody); color: #1c1b19; border-radius: 4px; padding: 0 6px; justify-self: start; align-self: start; }
 button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; cursor: pointer; }
 h2 { font-size: 14px; margin: 12px 0 2px; } pre { font: inherit; white-space: pre-wrap; margin: 0; }
 </style>
@@ -719,47 +839,52 @@ h2 { font-size: 14px; margin: 12px 0 2px; } pre { font: inherit; white-space: pr
   <span><svg viewBox="0 0 14 14"><path d="M1 1h12v12H1z"/></svg>gate</span>
   <span><svg viewBox="0 0 14 14"><path d="M7 1 13 13H1z"/></svg>run</span>
   <span><i style="background:var(--closed)"></i>closed</span><span><i style="background:var(--hand)"></i>in hand</span>
+  <span><i style="background:var(--nobody)"></i>nobody holds it</span>
   <span><i style="border:2px solid var(--hand)"></i>can start</span><span><i style="background:var(--waits)"></i>waits</span>
 </div>
 <div id="graph"></div>
 <div id="text"></div>
 <script type="application/json" id="data">{{data}}</script>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.12.0/dist/mermaid.min.js" crossorigin="anonymous"
+  integrity="sha384-o+g/BxPwhi0C3RK7oQBxQuNimeafQ3GE/ST4iT2BxVI4Wzt60SH4pq9iXVYujjaS"></script>
 <script>
 const sprint = JSON.parse(document.getElementById("data").textContent), nodes = sprint.nodes;
 const text = document.getElementById("text"), graph = document.getElementById("graph");
 const el = (tag, cls, ...kids) => { const e = document.createElement(tag); e.className = cls; e.append(...kids); return e; };
-const isDone = n => n.stage === "CLOSED" || n.stage === "OPENED";
-const isInHand = n => ["BUILD", "REVIEW", "TRYING", "RUNNING"].includes(n.stage);
+const isDone = n => n.stage === "DONE";
+const isInHand = n => n.stage === "WORK" || n.stage === "REVIEW";
 const isBegun = n => n.steps.length > 0;
+const isLeft = n => n.stage === "REVIEWED";  // nobody holds it
 
-// How long something took, or has taken so far. It is worked out again every few seconds.
+// How long something took, or has taken so far. It is worked out again every few seconds, until the sprint is over.
 const minutes = (began, ended) => Math.floor(((ended ? Date.parse(ended) : Date.now()) - Date.parse(began)) / 60000);
 const clock = m => Math.floor(m / 60) + "h " + m % 60 + "m";
 const ticking = [];
-function duration(e, began, ended, before = "") {
-  const show = () => { e.textContent = before + clock(minutes(began, ended)); };
+function duration(e, began, ended) {
+  ended = ended || sprint.ended;
+  const show = () => { e.textContent = clock(minutes(began, ended)); };
   show(); if (!ended) ticking.push(show);
   return e;
 }
 
 document.getElementById("name").textContent = sprint.name + ": " +
-  (sprint.state || nodes.filter(isDone).length + " of " + nodes.length + " closed");
+  (sprint.end_text || nodes.filter(isDone).length + " of " + nodes.length + " closed");
 if (sprint.began) duration(document.getElementById("total"), sprint.began, sprint.ended);
 
-// Under the graph: what is going on now, or everything about the node that was clicked.
+// Under the graph: what nobody holds and what is in hand, or everything about the node that was clicked.
+const part = (title, body) => body ? [el("h2", "", title), el("pre", "", body)] : [];
 function showInHand() {
-  const rows = nodes.filter(n => isInHand(n) || n.stage === "REVIEWED").map(n => el("div", "row", el("span", "", isInHand(n) ? n.agent : "–"),
-    el("span", "", n.label), el("b", "", n.slug), duration(el("time", ""), isInHand(n) ? n.steps.at(-1).began : n.steps.at(-1).ended), el("p", "", n.about)));
-  text.replaceChildren(...(rows.length ? rows : ["Nothing is in hand right now."]));
+  const rows = [...nodes.filter(isLeft), ...nodes.filter(isInHand)].map(n => el("div", "row", el("span", "", isLeft(n) ? "–" : n.agent),
+    el("span", isLeft(n) ? "nobody" : "", n.label), el("b", "", n.slug), duration(el("time", ""), isInHand(n) ? n.steps.at(-1).began : n.steps.at(-1).ended), el("p", "", n.about)));
+  text.replaceChildren(...(rows.length ? rows : ["Nothing is in hand right now."]), ...part("plan.md was changed after the start", sprint.changes.join("\n")));
 }
 function showNode(n) {
   const back = el("button", "", "Back"); back.onclick = showInHand;
-  const part = (title, body) => body ? [el("h2", "", title), el("pre", "", body)] : [];
   text.replaceChildren(back, el("h2", "", n.slug + ": " + n.label + (n.agent ? " · " + n.agent : "")),
     ...(isBegun(n) ? [el("h2", "", "Time"), ...n.steps.map(s => el("div", "", s.what + " by " + s.agent + ": ", duration(el("span", ""), s.began, s.ended))),
       el("div", "", "From start to " + (isDone(n) ? "close: " : "now: "), duration(el("span", ""), n.steps[0].began, n.closed_at))] : []),
-    ...part("Description", n.description), ...part("Proof", n.proof), ...part("Closed with", n.result),
+    ...part("Description", n.description), ...part("Proof", n.proof), ...part("Closed with", n.closed_with),
+    ...part("Closed without the review that was due, because Minh said", n.minh_said),
     ...n.reviews.flatMap((r, i) => part("Review " + (i + 1) + " by " + r.agent,
       r.findings.map(f => f.level + " " + f.verdict + ": " + f.text).join("\n") || "Nothing found")),
     ...part("Changed after the start", n.changes.join("\n")));
@@ -769,9 +894,14 @@ function showNode(n) {
 // Mermaid places the shapes and arrows. The colors and the names under the shapes are put on afterwards,
 // because a name inside a shape would make every shape another size.
 const SHAPE = { task: "circle", loop: "circle", gate: "rect", run: "tri" }, isNarrow = innerWidth < 520;
-const nameWidth = 7 * Math.max(...nodes.map(n => n.slug.length));
+const FILL = { WAITS: "var(--waits)", "CAN START": "transparent", WORK: "var(--hand)", REVIEW: "var(--hand)", REVIEWED: "var(--nobody)", DONE: "var(--closed)" };
+const stageLine = n => !isBegun(n) || isDone(n) ? "" : n.label + (isInHand(n) ? " · " + n.agent : "");
+// About 7 pixels per letter. The names and stages stand under the shapes, so the shapes keep that much distance.
+const nameWidth = 7 * Math.max(...nodes.flatMap(n => [n.slug.length, stageLine(n).length]));
+// A circle is as wide as its label, and six blanks make it as large as the squares and triangles.
+const blank = n => "&nbsp;".repeat(SHAPE[n.kind] === "circle" ? 6 : 1);
 const source = "flowchart " + (isNarrow ? "TB" : "LR") + "\n" +
-  nodes.map((n, i) => "n" + i + '@{ shape: ' + SHAPE[n.kind] + ', label: "&nbsp;" }').join("\n") + "\n" +
+  nodes.map((n, i) => "n" + i + '@{ shape: ' + SHAPE[n.kind] + ', label: "' + blank(n) + '" }').join("\n") + "\n" +
   nodes.flatMap((n, i) => n.after.map(a => "n" + a + " --> n" + i)).join("\n");
 async function draw() {
   const ink = getComputedStyle(document.body).color;
@@ -782,7 +912,7 @@ async function draw() {
   nodes.forEach((n, i) => {
     const g = svg.querySelector('g.node[id*="-n' + i + '-"]'), box = g.getBBox();
     for (const shape of g.querySelectorAll("circle, rect, path, polygon")) {
-      shape.style.fill = isDone(n) ? "var(--closed)" : isBegun(n) ? "var(--hand)" : n.stage === "WAITS" ? "var(--waits)" : "transparent";
+      shape.style.fill = FILL[n.stage];
       shape.style.stroke = n.stage === "CAN START" ? "var(--hand)" : "none"; shape.style.strokeWidth = "2px";
     }
     if (n.kind === "loop") {
@@ -791,14 +921,13 @@ async function draw() {
       ring.style.cssText = "fill: none; stroke: var(--ink); stroke-width: 1.5px; stroke-dasharray: 3 2"; g.append(ring);
     }
     // Under the name: who does what and how long it has gone on, or how long a closed node took.
-    const lines = [n.slug];
-    if (isBegun(n)) lines.push(isDone(n) ? "" : n.label + (isInHand(n) ? " · " + n.agent : ""), "");
-    lines.filter((l, i) => l || i === lines.length - 1).forEach((line, row, all) => {
+    const lines = [n.slug, stageLine(n)].filter(line => line).concat(isBegun(n) ? [""] : []);
+    lines.forEach((line, row) => {
       const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
       t.textContent = line; t.setAttribute("text-anchor", "middle");
       t.setAttribute("x", box.x + box.width / 2); t.setAttribute("y", box.y + box.height + 13 + row * 14);
-      t.style.cssText = "font: " + (row ? 400 : 600) + " 12px var(--font-sans, system-ui); fill: " + (row && !isDone(n) ? "var(--hand)" : "var(--ink)");
-      if (row && row === all.length - 1) duration(t, isInHand(n) ? n.steps.at(-1).began : isDone(n) ? n.steps[0].began : n.steps.at(-1).ended, n.closed_at);
+      t.style.cssText = "font: " + (row ? 400 : 600) + " 12px var(--font-sans, system-ui); fill: " + (row && isInHand(n) ? "var(--hand)" : "var(--ink)");
+      if (!line) duration(t, isInHand(n) ? n.steps.at(-1).began : isDone(n) ? n.steps[0].began : n.steps.at(-1).ended, n.closed_at);
       g.append(t);
     });
     g.tabIndex = 0; g.onclick = () => showNode(n); g.onkeydown = e => e.key === "Enter" && showNode(n);
@@ -819,14 +948,12 @@ if (window.mermaid) draw(); else graph.textContent = "The graph needs the intern
 # ------------------------------------------------------------------------------------- the self-test
 
 
-def selftest():
-    """Drive this very file through one whole sprint, in a home folder of its own, and return the exit code.
+def selftest(home):
+    """Drive this very file through one whole sprint, in this home folder, and return the exit code.
 
     The sprint is the shape of a real training project whose agent once built on pieces that were not closed.
     Every step of it that has to be refused is tried first.
     """
-    import shutil, subprocess, tempfile
-    home = tempfile.mkdtemp(prefix="sprint-selftest-")
     failed = []
 
     def check(good, what, detail=""):
@@ -840,8 +967,8 @@ def selftest():
 
     def works(what, *args, say=""):
         out, err = (process := launch(*args)).communicate()
-        check(process.returncode == 0 and say in out, what, (out + err)[-400:])
-        return out
+        check(process.returncode == 0 and say in out + err, what, (out + err)[-400:])
+        return out + err
 
     def refused(what, *args, say):
         out, err = (process := launch(*args)).communicate()
@@ -850,67 +977,92 @@ def selftest():
     def path(*parts):
         return os.path.join(home, ".sprint", *parts)
 
-    def put(sprint, slug, kind="task", after="", touches=None, merges="", text="Build it."):
-        fields = f"Touches: {touches or 'src/' + slug + '.py'}\n" + (f"Merges: {merges}\n" if merges else "")
+    def put_plan(sprint, **texts):
+        with open(path(sprint, "plan.md"), "w") as file:
+            file.write("".join(f"## {title}\n{texts.get(title.split()[0], title + ' text.')}\n\n" for title in PLAN_SECTIONS))
+
+    def put(sprint, slug, kind="task", after="", touches=None, merges="", text="Build it.", proof="It goes red."):
+        fields = f"Touches: {'src/' + slug + '.py' if touches is None else touches}\n" + (f"Merges: {merges}\n" if merges else "")
         with open(path(sprint, "nodes", slug + ".md"), "w") as file:
-            file.write(f"kind: {kind}\nafter: {after}\n\n## Description\n{fields}{text}\n\n## Proof\nIt goes red.\n")
+            file.write(f"kind: {kind}\nafter: {after}\n\n## Description\n{fields}{text}\n\n## Proof\n{proof}\n")
 
     def fill(sprint):
-        """Write a plan that holds: seven tasks, a merge, a gate, four runs and the end."""
+        """Write a plan that holds: seven tasks, a merge, a gate, three runs and the end."""
         works(f"create {sprint}", "create", sprint, say="nodes/<slug>.md")
-        with open(path(sprint, "plan.md"), "w") as file:
-            file.write("".join(f"## {title}\n{'' if title == 'Debt' else title + ' text.'}\n\n" for title in PLAN_SECTIONS))
+        put_plan(sprint, Debt="")
         for slug in ("engine", "machines", "store", "traces", "trainer", "live-play", "viewer"):
             put(sprint, slug)
         put(sprint, "in-time", "gate", "engine", "gpu")
-        put(sprint, "whole-path", "loop", "machines, store, traces, trainer, live-play", merges="the parts of one chain")
+        put(sprint, "whole-path", "loop", "engine, machines, store, traces, trainer, live-play", merges="the parts of one chain")
         put(sprint, "make-games", "run", "in-time, whole-path", "gpu")
         put(sprint, "train", "run", "make-games", "gpu")
         put(sprint, "live-games", "run", "train", "gpu")
-        put(sprint, "close-out", "task", "live-games, viewer", merges="everything", text="Read it all. </script>")
+        put(sprint, "close-out", "task", "live-games, viewer", merges="everything", text="Read it all. <!-- <script> </script>")
 
     # ------------------------------------------------------------------ a plan that does not hold is refused, all at once
     works("create makes a sprint", "create", "empty")
     refused("create refuses a name that exists", "create", "empty", say="exists already")
     refused("an unfilled plan is refused with every gap at once", "plan", "empty", say="has 5 problems")
+    refused("and does not start", "start", "empty", say="has 5 problems")
     fill("kaggle")
     works("a good plan holds", "plan", "kaggle", say="The plan of kaggle holds: 8 task, 1 loop, 1 gate, 3 run.")
 
     # Each row damages the good plan in one way: name, the damaged node, what has to be said.
     for what, slug, damage, say in (
         ("an unknown kind", "store", {"kind": "chore"}, "has to be one of"),
-        ("a parent that does not exist", "store", {"after": "nowhere"}, "waits for nowhere, which does not exist"),
+        ("a parent that does not exist, beside another fault", "store", {"kind": "chore", "after": "nowhere"},
+         "waits for nowhere, which does not exist"),
+        ("a parent that is named twice", "in-time", {"kind": "gate", "after": "engine, engine", "touches": "gpu"}, "the same slug twice"),
         ("a circle", "store", {"after": "close-out"}, "runs in a circle"),
         ("a second end", "extra", {}, "2 ends"),
         ("an end that is no task", "publish", {"kind": "run", "after": "close-out"}, "the end of the graph has to be a task"),
         ("an arrow that is there already", "train", {"kind": "run", "after": "make-games, in-time"}, "through make-games"),
-        ("a run on two unmerged tasks", "make-games", {"kind": "run", "after": "whole-path, viewer"}, "may wait for one task"),
+        ("a run on two unmerged tasks", "make-games", {"kind": "run", "after": "whole-path, viewer"},
+         "the work of viewer, whole-path comes together in this run"),
+        ("a run on a task that is unmerged behind a gate", "whole-path", {"after": "store", "merges": "x"},
+         "the work of engine, whole-path comes together in this run"),
         ("a merge that does not say what it merges", "close-out", {"after": "live-games, viewer"}, "'Merges:'"),
-        ("side by side in one folder", "store", {"touches": "src"}, "both touch src"),
+        ("a node without a proof", "store", {"proof": ""}, "needs text under '## Proof'"),
+        ("a section that stands there twice", "store", {"proof": "Red.\n## Proof\nGreen."}, "more than one section '## Proof'"),
+        ("a line that nobody would read", "store", {"after": "\nUse the old schema."}, "move this: Use the old schema."),
+        ("a node that does not say what it touches", "store", {"touches": ""}, "needs a line 'Touches:'"),
+        ("a list of touches that goes on below", "store", {"touches": "src/store.py,\nsrc/viewer.py"}, "on one line"),
+        ("a pattern in touches", "store", {"touches": "src/*.py"}, "'src/*.py' in 'Touches:' cannot be compared"),
+        ("side by side in one folder", "store", {"touches": "src/"}, "both touch src"),
         ("side by side in one part of a file", "store", {"touches": "src/viewer.py:top"}, "both touch src/viewer.py"),
+        ("side by side in one file, spelled in another way", "store", {"touches": "`./SRC/viewer.py`"}, "both touch src/viewer.py"),
         ("a slug that is no slug", "Big_Name", {}, "a slug is lower-case words"),
+        ("a node called plan", "plan", {}, "'plan' is taken by plan.md"),
     ):
-        fill(name := "bad-" + str(len(os.listdir(path()))))
+        shutil.copytree(path("kaggle"), path(name := "bad-" + str(len(os.listdir(path())))))
         put(name, slug, **damage)
         refused(f"plan refuses {what}", "plan", name, say=say)
-        refused(f"start refuses {what}", "start", name, say=say)
-        works(f"print-plan still shows a draft with {what}", "print-plan", name, say="# " + slug)
+        works(f"print-plan still shows a draft with {what}", "print-plan", name, say="This plan does not hold yet")
 
     # ------------------------------------------------------------------ the start locks the graph
     refused("nothing starts before the sprint does", "start-subtask", "kaggle", "store", "A", say="has not started")
-    works("start prints the goal with the close statement", "start", "kaggle", say="word for word:\n\nClose statement text.")
+    out = works("start prints the goal with the close statement", "start", "kaggle", say="word for word:\n\nClose statement text.")
+    check("Run sprint check-open kaggle" in out and "Run sprint visualize kaggle" in out, "and with what to run on the way", out)
     refused("a second start is refused", "start", "kaggle", say="started already")
-    works("check-open names every root", "check-open", "kaggle",
-          say="Can start now: engine (task), live-play (task), machines (task), store (task), traces (task), trainer (task), viewer (task)")
+    out = works("check-open names every root", "check-open", "kaggle",
+                say="Can start now: engine (task), live-play (task), machines (task), store (task), traces (task), trainer (task), viewer (task)")
+    check("train waits for make-games (WAITS)" in out, "and what the rest waits for", out)
 
     # ------------------------------------------------------------------ the loop of one task
+    review, clean = ("close-subtask-review", "kaggle", "store"), ("--H", "none", "--M", "none", "--L", "none")
     refused("a long agent name is refused", "start-subtask", "kaggle", "store", "agent-7", say="one or two capital letters")
     refused("a review of nothing is refused", "start-subtask-review", "kaggle", "store", "B", say="it is CAN START")
-    works("a task starts", "start-subtask", "kaggle", "store", "A", say="BUILD by A")
+    works("a task starts", "start-subtask", "kaggle", "store", "E", say="BUILD by E")
+    works("another agent takes it over", "start-subtask", "kaggle", "store", "A", say="BUILD by A")
     refused("the builder may not review", "start-subtask-review", "kaggle", "store", "A", say="goes to another agent")
-    refused("a task closes only after a review", "close-subtask", "kaggle", "store", "--proof", "x", say="never reviewed")
-    works("another agent reviews", "start-subtask-review", "kaggle", "store", "B", say="REVIEW 1 by B")
-    review = ("close-subtask-review", "kaggle", "store")
+    refused("the builder before may not review", "start-subtask-review", "kaggle", "store", "E", say="goes to another agent")
+    refused("a round that nobody opened cannot be closed", *review, *clean, say="store is not in review: it is BUILD")
+    refused("a task closes only after a review", "close-subtask", "kaggle", "store", "--proof", "x", say="it was never reviewed")
+    works("another agent reviews", "start-subtask-review", "kaggle", "store", "F", say="REVIEW 1 by F")
+    refused("nobody builds during a review, and a lost reviewer is replaced", "start-subtask", "kaggle", "store", "E",
+            say="If F is gone, give the review to another agent")
+    refused("the builder may not take a lost review", "start-subtask-review", "kaggle", "store", "A", say="goes to another agent")
+    works("a third agent may", "start-subtask-review", "kaggle", "store", "B", say="REVIEW 1 by B")
     refused("all three levels are needed", *review, "--H", "none", "--L", "none", say="--M")
     refused("a finding needs a verdict", *review, "--H", "wrong rows", "--M", "none", "--L", "none", say="has to begin with")
     refused("a toss needs a reason", *review, "--H", "none", "--M", "toss: two names", "--L", "none", say="because")
@@ -920,13 +1072,19 @@ def selftest():
     refused("a task whose last review fixed a high stays open", "close-subtask", "kaggle", "store", "--proof", "x", say="H: wrong rows")
     refused("the one who fixed may not review", "start-subtask-review", "kaggle", "store", "B", say="goes to another agent")
     works("round 2", "start-subtask-review", "kaggle", "store", "A", say="REVIEW 2 by A")
-    works("a review that fixes a medium", *review, "--H", "none", "--M", "fix: a lost row", "--L", "none", say="another agent reviews it again")
+    works("a review that fixes a medium", *review, "--H", "none", "--M", "fix: a lost row", "--L", "none", say="Another agent has to review it again")
     refused("a task whose last review fixed a medium stays open", "close-subtask", "kaggle", "store", "--proof", "x", say="M: a lost row")
     works("round 3", "start-subtask-review", "kaggle", "store", "C", say="REVIEW 3 by C")
-    refused("a task does not close in the middle of a round", "close-subtask", "kaggle", "store", "--proof", "x", say="it is REVIEW 3")
-    works("a tossed medium does not hold the task open", *review, "--H", "none", "--M", "toss: slow because it runs once",
-          "--L", "none", say="Before: 1 H, 1 M, 2 L | 0 H, 1 M, 0 L.\nNo high or medium had to be fixed")
-    refused("a proof may not be empty", "close-subtask", "kaggle", "store", "--proof", " ", say="what ran")
+    refused("a task does not close in the middle of a round", "close-subtask", "kaggle", "store", "--proof", "x", "--minh-said", "x",
+            say="it is REVIEW 3")
+    put("kaggle", "store", text="Store old games too.")
+    works("a wish comes in while C reads", "change", "kaggle", "store", "--why", "Minh wants the old games", say="It is REVIEW 3")
+    works("a tossed medium does not hold the task open, but the wish does", *review, "--H", "none",
+          "--M", "toss: slow because it runs once", "--L", "none", say="Before: 1 H, 1 M, 2 L | 0 H, 1 M, 0 L.\nAnother agent has to review it again: its text changed")
+    refused("a text that no reviewer read holds the task open", "close-subtask", "kaggle", "store", "--proof", "x", say="its text changed")
+    works("round 4", "start-subtask-review", "kaggle", "store", "D", say="REVIEW 4 by D")
+    works("a round without a high or medium ends the reviews", *review, *clean, say="Next: sprint close-subtask kaggle store")
+    refused("a proof may not be empty", "close-subtask", "kaggle", "store", "--proof", " ", say="--proof: has to say something")
     works("the task closes with its proof", "close-subtask", "kaggle", "store", "--proof", "41 tests green", say="store: CLOSED")
     refused("a closed task never opens again", "start-subtask", "kaggle", "store", "C", say="never opens again")
 
@@ -935,20 +1093,29 @@ def selftest():
             say="in-time (WAITS), whole-path (WAITS)")
 
     # ------------------------------------------------------------------ texts may change, the graph may not
-    put("kaggle", "trainer", text="Train the helper too.")
-    refused("an edit that is not recorded stops every command", "check-open", "kaggle", say="sprint change kaggle trainer")
-    works("change records it", "change", "kaggle", "trainer", "--why", "Minh wants the helper trained")
     refused("a change of nothing is refused", "change", "kaggle", "trainer", "--why", "x", say="the same as before")
     put("kaggle", "trainer", touches="src/viewer.py", text="Train the helper too.")
+    refused("an edit has to be recorded before its node goes on", "start-subtask", "kaggle", "trainer", "A", say="sprint change kaggle trainer")
     refused("a change that makes two tasks clash is refused", "change", "kaggle", "trainer", "--why", "x", say="both touch")
+    put("kaggle", "viewer", touches="src/page.py", text="Show the helper.")
+    works("an edit stops nothing else", "check-open", "kaggle", say="Not recorded yet, so it does not count: trainer, viewer.")
+    refused("a change needs a reason", "change", "kaggle", "trainer", "viewer", "--why", " ", say="--why: has to say something")
+    works("one decision in two nodes is one change", "change", "kaggle", "trainer", "viewer", "--why", "Minh wants the helper trained")
     put("kaggle", "trainer", touches="src/store.py", text="Train the helper too.")
     works("what a closed task touched is free again", "change", "kaggle", "trainer", "--why", "it writes the rows")
-    put("kaggle", "trainer", after="viewer", touches="src/store.py", text="Train the helper too.")
-    refused("a moved arrow is refused", "check-open", "kaggle", say="the graph is locked")
+    put("kaggle", "trainer", proof="")
+    refused("a change that empties a proof is refused", "change", "kaggle", "trainer", "--why", "x", say="needs text under '## Proof'")
+    put("kaggle", "trainer", after="viewer")
+    refused("a moved arrow is refused", "change", "kaggle", "trainer", "--why", "x", say="its arrows are locked")
     put("kaggle", "trainer", touches="src/store.py", text="Train the helper too.")
+    put("kaggle", "extra")
+    refused("a new node is refused", "change", "kaggle", "extra", "--why", "x", say="the graph is locked")
+    os.remove(path("kaggle", "nodes", "extra.md"))
     put("kaggle", "store", text="Something else.")
-    refused("the text of a closed task stays", "change", "kaggle", "store", "--why", "x", say="is closed")
-    put("kaggle", "store")
+    refused("the text of a closed task stays", "change", "kaggle", "store", "--why", "x", say="it is closed")
+    put("kaggle", "store", text="Store old games too.")
+    put_plan("kaggle", Debt="Buy a disk.", Close="Ten games won.")
+    works("a new close statement is a new goal", "change", "kaggle", "plan", "--why", "ten are enough", say="word for word:\n\nTen games won.")
 
     # ------------------------------------------------------------------ many commands at once lose nothing
     rest = ("engine", "machines", "traces", "trainer", "live-play", "viewer")
@@ -962,24 +1129,37 @@ def selftest():
 
     def finish(slug, builder=None):
         steps = [("start-subtask", "kaggle", slug, builder)] if builder else []
-        steps += [("start-subtask-review", "kaggle", slug, "DD"),
-                  ("close-subtask-review", "kaggle", slug, "--H", "none", "--M", "none", "--L", "none"),
+        steps += [("start-subtask-review", "kaggle", slug, "DD"), ("close-subtask-review", "kaggle", slug, *clean),
                   ("close-subtask", "kaggle", slug, "--proof", "green")]
         return [works(f"{slug}: {step[0]}", *step) for step in steps]
 
-    for slug in rest:
+    for slug in rest[:-1]:
         finish(slug)
+    works("Minh may skip a review", "close-subtask", "kaggle", "viewer", "--proof", "green", "--minh-said", "skip it, I looked",
+          say="viewer: CLOSED")
 
     # ------------------------------------------------------------------ a gate, a merge, the runs, the end
     refused("a gate opens only while somebody tries it", "open-gate", "kaggle", "in-time", "--proof", "x", say="it is CAN START")
     works("a gate is tried", "start-subtask", "kaggle", "in-time", "E", say="TRYING by E")
     refused("a gate is not closed like a task", "close-subtask", "kaggle", "in-time", "--proof", "x", say="Use open-gate")
-    refused("a gate has no review", "start-subtask-review", "kaggle", "in-time", "F", say="only a task or a loop is reviewed")
     works("a gate opens", "open-gate", "kaggle", "in-time", "--proof", "p99 142 ms, line 170 ms", say="in-time: OPENED")
     refused("the open gate alone is not enough for the run", "start-subtask", "kaggle", "make-games", "C",
             say="cannot start: it stands on whole-path (CAN START)\n")
     check("also checks that they fit together" in finish("whole-path", "A")[1], "the review of a merge is told to check it")
     refused("the sprint cannot close early", "close", "kaggle", say="Not finished: close-out (WAITS)")
+
+    # A run shows a bug in closed code: the fix is reviewed there, and then the run goes again.
+    fix_round = ("close-subtask-review", "kaggle", "make-games")
+    works("make-games runs", "start-subtask", "kaggle", "make-games", "A", say="RUNNING by A")
+    works("a run can be reviewed", "start-subtask-review", "kaggle", "make-games", "B", say="REVIEW 1 by B")
+    works("its round fixes a high", *fix_round, "--H", "fix: a dead worker", "--M", "none", "--L", "none", say="review it again")
+    refused("a run does not go again on an unreviewed fix", "start-subtask", "kaggle", "make-games", "A", say="H: a dead worker")
+    refused("nor does it close", "close-subtask", "kaggle", "make-games", "--proof", "x", say="H: a dead worker")
+    refused("and Minh's word is not for runs", "close-subtask", "kaggle", "make-games", "--proof", "x", "--minh-said", "x", say="closes a task or a loop")
+    works("round 2 of the run", "start-subtask-review", "kaggle", "make-games", "A")
+    works("is clean", *fix_round, *clean, say="Next: sprint start-subtask kaggle make-games")
+    works("check-open says that it can go again", "check-open", "kaggle", say="Nobody holds make-games: CAN RUN AGAIN")
+    refused("the old run is no proof", "close-subtask", "kaggle", "make-games", "--proof", "x", say="from the reviewed code")
     for run in ("make-games", "train", "live-games"):
         works(f"{run} runs", "start-subtask", "kaggle", run, "A", say="RUNNING by A")
         works(f"{run} runs again after a crash", "start-subtask", "kaggle", run, "A", say="RUNNING by A")
@@ -987,35 +1167,57 @@ def selftest():
     finish("close-out", "B")
 
     # ------------------------------------------------------------------ what it shows
-    works("print-plan gives every round", "print-plan", "kaggle", say="Review 1 by B: 1 H, 1 M, 2 L\n  H fix: wrong rows")
-    out = works("print-plan of one node gives its text and the goal", "print-plan", "kaggle", "store", say="Goal text.")
-    check("Turned down (M): two names because one is gone" in out and "It goes red." in out, "and what was turned down", out)
-    check(not re.search("wrong rows|Review 1|REVIEW|# trainer", out), "but no rounds, no other findings, no other node", out)
+    out = works("print-plan gives every round", "print-plan", "kaggle", say="Review 1 by B: 1 H, 1 M, 2 L\n  H fix: wrong rows")
+    check("because Minh said: skip it, I looked" in out and "plan.md was changed after the start: ten are enough" in out,
+          "and Minh's word, and what changed", out)
+    for what, args in (("print-plan of one node", ("store",)), ("print-plan --no-history", ("--no-history",))):
+        out = works(f"{what} gives the text and the goal", "print-plan", "kaggle", *args, say="Goal text.")
+        check("Turned down (M): two names because one is gone" in out and "It goes red." in out, f"{what} gives what was turned down", out)
+        check(not re.search("wrong rows|Review 1|REVIEW|: CLOSED|a comment", out), f"{what} gives no stages, rounds or other findings", out)
+        check(("# trainer (task)" in out) == (args[0] == "--no-history"), f"{what} gives the nodes that were asked for", out)
     works("visualize writes a page", "visualize", "kaggle", say="graph.html")
-    html = open(path("kaggle", "graph.html")).read()
-    check("Read it all. <\\/script>" in html, "a text with </script> in it does not break the page")
-    data = re.search(r'id="data">(.*?)</script>', html, re.S)[1]
+    data = re.search(r'id="data">(.*?)</script>', open(path("kaggle", "graph.html")).read(), re.S)[1]
+    check("Read it all." in data and "<" not in data, "a text with tags in it does not break the page")
     drawn = {n["slug"]: n for n in json.loads(data)["nodes"]}
-    check(drawn["in-time"]["stage"] == "OPENED" and drawn["store"]["reviews"][0]["findings"][0]["text"] == "wrong rows"
-          and drawn["trainer"]["changes"][0] == "Minh wants the helper trained", "the page holds every node with its history")
+    check(drawn["in-time"]["label"] == "OPENED" and drawn["store"]["reviews"][0]["findings"][0]["text"] == "wrong rows"
+          and drawn["trainer"]["changes"][0] == "Minh wants the helper trained" and drawn["viewer"]["minh_said"] == "skip it, I looked",
+          "the page holds every node with its history")
     steps = [(s["what"], s["agent"]) for s in drawn["store"]["steps"] if s["began"] <= s["ended"]]
-    check(steps == [("BUILD", "A"), ("REVIEW 1", "B"), ("REVIEW 2", "A"), ("REVIEW 3", "C")],
+    check(steps == [("BUILD", "E"), ("BUILD", "A"), ("REVIEW 1", "F"), ("REVIEW 1", "B"), ("REVIEW 2", "A"), ("REVIEW 3", "C"), ("REVIEW 4", "D")],
           "the page knows when every step of a task began and ended", str(steps))
 
     # ------------------------------------------------------------------ the two ends
-    works("close prints the close statement", "close", "kaggle", say="Close statement text.")
+    out = works("close prints the close statement", "close", "kaggle", say="Ten games won.")
+    check("Buy a disk." in out and "ten are enough" in out, "and the debt, and what changed in the plan", out)
     refused("a closed sprint never opens again", "check-open", "kaggle", say="never opens again")
     fill("slow")
     works("start slow", "start", "slow")
-    works("give-up ends it", "give-up", "slow", "--why", "the gate cannot open")
-    refused("a sprint that was given up never opens again", "check-open", "slow", say="never opens again")
+    put("slow", "store", after="viewer", text="Rewritten.")
+    os.remove(path("slow", "plan.md"))
+    works("give-up works whatever the files say", "give-up", "slow", "--why", "the gate cannot open")
+    refused("a sprint that was given up never opens again", "give-up", "slow", "--why", "x", say="the gate cannot open")
+    out = works("its plan stays as it was recorded", "print-plan", "slow", say="the gate cannot open")
+    check("Goal text." in out and "Rewritten." not in out, "whatever the files say", out)
+    os.makedirs(path("half", "nodes"))
+    open(path(".DS_Store"), "w").close()
     listed = works("ls shows every sprint", "ls")
-    check("kaggle: closed" in listed and "slow: given up" in listed and "empty: being planned" in listed,
-          "ls says how each one stands", listed)
+    check("kaggle: closed" in listed and "slow: given up" in listed and "empty: being planned" in listed
+          and "half: plan.md is missing" in listed and "DS_Store" not in listed, "ls says how each one stands", listed)
 
-    shutil.rmtree(home)
     print(f"\n{'all good' if not failed else str(len(failed)) + ' failed'}")
     return bool(failed)
+
+
+def agent_name(text):
+    if not AGENT.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"'{text}' is no agent name. An agent is one or two capital letters, such as B")
+    return text
+
+
+def filled_text(text):
+    if not text.strip():
+        raise argparse.ArgumentTypeError("has to say something")
+    return text.strip()
 
 
 def main():
@@ -1024,44 +1226,55 @@ def main():
     parser.add_argument("--selftest", action="store_true", help="check this copy, in a home folder of its own")
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
-    def command(name, function, help, *arguments):
+    def command(name, function, help):
         sub = commands.add_parser(name, help=help, description=help)
         sub.add_argument("name", help="the sprint")
-        for argument, text in arguments:
-            optional = argument.endswith("?")
-            sub.add_argument(argument.rstrip("?"), help=text, **({"nargs": "?"} if optional else {}),
-                             **({"required": True} if argument.startswith("--") else {}))
         sub.set_defaults(run=function)
         return sub
 
-    slug, agent = ("slug", "the node"), ("agent", "one or two capital letters")
+    def node_command(name, function, help):
+        sub = command(name, function, help)
+        sub.add_argument("slug", help="the node")
+        return sub
+
     command("create", create, "make the files of a new sprint")
     command("plan", check_plan, "check the plan, and list everything that is wrong with it")
-    command("print-plan", print_plan, "print the whole plan with its progress, or what an agent needs for one node",
-            ("slug?", "the node"))
+    show = command("print-plan", print_plan, "print the whole plan with its progress, or what an agent needs for one node")
+    show.add_argument("slug", nargs="?", help="only this node, without its stage, rounds and findings")
+    show.add_argument("--no-history", action="store_true",
+                      help="all nodes without stages, rounds and findings, for a reviewer of the whole project")
     command("start", start, "lock the graph and start the history")
-    command("check-open", check_open, "show what can start now, what is in hand and what the rest waits for")
-    command("start-subtask", start_subtask, "an agent starts a node of any kind, or takes it over", slug, agent)
-    command("start-subtask-review", start_review, "an agent starts to review a task or loop", slug, agent)
-    review = command("close-subtask-review", close_review, "end a round, when its fixes are in: what was found, fixed and tossed", slug)
+    command("check-open", check_open, "show what can start now, what nobody holds, what is in hand and what the rest waits for")
+    for name, function, help in (
+        ("start-subtask", start_subtask, "an agent starts a node of any kind, or takes it over"),
+        ("start-subtask-review", start_review, "an agent starts to review a node, or takes the review over. A gate or a "
+                                               "run needs one only when it showed a bug in closed code"),
+    ):
+        node_command(name, function, help).add_argument("agent", type=agent_name, help="one or two capital letters")
+    review = node_command("close-subtask-review", close_review, "end a round, when its fixes are in: what was found, fixed and tossed")
     for level, word in (("H", "high"), ("M", "medium"), ("L", "low")):
         review.add_argument(f"--{level}", nargs="+", required=True, metavar="FINDING",
                             help=f"each {word} finding as 'fix: <finding>' (also when it was solved another way) "
                                  f"or 'toss: <finding> because <reason>', or none")
-    command("close-subtask", close_subtask, "close a reviewed task or loop, or a finished run", slug,
-            ("--proof", "what ran and what it showed"))
-    command("open-gate", open_gate, "record that a gate's question was answered with yes", slug,
-            ("--proof", "what was measured, against which line"))
-    command("change", change, "record that a description, a proof or plan.md was edited after the start",
-            ("slug", "the node, or 'plan' for plan.md"), ("--why", "the reason"))
+    finish = node_command("close-subtask", close_subtask, "close a reviewed task or loop, or a finished run")
+    finish.add_argument("--proof", type=filled_text, required=True, help="what ran and what it showed")
+    finish.add_argument("--minh-said", type=filled_text,
+                        help="his own words, when he skips the review that is due. Only for a task or a loop")
+    gate = node_command("open-gate", open_gate, "record that a gate's question was answered with yes")
+    gate.add_argument("--proof", type=filled_text, required=True, help="what was measured, against which line")
+    edit = command("change", change, "record that texts were edited after the start. One decision is one change")
+    edit.add_argument("slugs", metavar="slug", nargs="+", help="every node that was edited for it, and 'plan' for plan.md")
+    edit.add_argument("--why", type=filled_text, required=True, help="the reason")
     command("visualize", visualize, "draw the graph as a page that can be clicked")
     command("close", close, "end a sprint whose nodes are all closed")
-    command("give-up", give_up, "end a sprint that cannot go on", ("--why", "the reason"))
+    command("give-up", give_up, "end a sprint that cannot go on").add_argument(
+        "--why", type=filled_text, required=True, help="the reason")
     commands.add_parser("ls", help="every sprint on this machine").set_defaults(run=list_sprints)
 
     args = parser.parse_args()
     if args.selftest:
-        sys.exit(selftest())
+        with tempfile.TemporaryDirectory(prefix="sprint-selftest-") as home:
+            sys.exit(selftest(home))
     if not args.command:
         parser.error("name a command, or --help")
     args.run(args)
