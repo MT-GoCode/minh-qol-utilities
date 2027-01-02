@@ -194,6 +194,18 @@ final class ContentGuardTests: XCTestCase {
         XCTAssertEqual(night.restarts, []); XCTAssertNil(night.down)
     }
 
+    /// What `demonlock arm` refuses on. An agent that does not report counts as not allowed.
+    func testDemonlockArmNeedsScreenRecording() {
+        var health = Health()
+        (health.axTrusted, health.screenRecording) = (true, true)
+        XCTAssertEqual(AgentPerms.from(health).warnings, [])
+        for missing in [false, nil] {
+            health.screenRecording = missing
+            XCTAssertEqual(AgentPerms.from(health).warnings.count, 1)
+            XCTAssertTrue(AgentPerms.from(health).warnings[0].contains("Screen Recording"))
+        }
+    }
+
     // MARK: status
 
     func testStatusSaysWhatIsGoingOn() {

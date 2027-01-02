@@ -38,6 +38,8 @@ final class Guard {
     private var seen: [CGWindowID: Seen] = [:]
     private var known: [Int: Double] = [:]
     private var isStarting = true
+    /// No window gave a picture, although some can be seen. macOS asks now and then whether this app may still look at the screen.
+    private var isBlind = false
 
     /// `config` is asked before every check, so an edit counts at once. With `only`, windows of other processes are never
     /// scored. `react` gets all adult windows of a check at once.
@@ -56,7 +58,7 @@ final class Guard {
                 (settings, seen, known) = (new, [:], [:])  // every window is scored again, by the new questions
             }
             let sightings = check()
-            life.checked()
+            if !isBlind { life.checked() }
             if !sightings.isEmpty {
                 do { try await react(sightings) } catch { say("the reaction failed, trying again at the next check: \(error)") }
             }
@@ -66,24 +68,31 @@ final class Guard {
 
     private func check() -> [Sighting] {
         let windows = Capture.windows()
-        if windows.isEmpty { return [] }  // the screen is locked, say: forgetting now would score everything again afterwards
+        if windows.isEmpty {  // the screen is locked, say: forgetting now would score everything again afterwards
+            isBlind = false
+            return []
+        }
         let open = Set(windows.map(\.id))
         seen = seen.filter { open.contains($0.key) }
         let inUse = windows.first { $0.layer == 0 }?.id  // the front one that is not floating above the others
 
         // Front to back, so that what is in front of a window is known when its turn comes.
-        var sightings: [Sighting] = [], visible = Capture.displays
+        var sightings: [Sighting] = [], visible = Capture.displays, pictures = 0, missing = 0
         for window in windows where !isSkipped(window) {
             // A window nobody can see is not worth a picture, and every picture leaves about 1.5 KB behind in macOS's replayd.
             let pieces = visible.map(window.frame.intersection).filter { !$0.isEmpty }
             guard pieces.reduce(0, { $0 + $1.width * $1.height }) >= 64 * 64 else { continue }
             autoreleasepool {
-                guard let image = Capture.image(of: window) else { return }
+                guard let image = Capture.image(of: window) else { missing += 1; return }
+                pictures += 1
                 if image.isOpaque { visible = visible.flatMap { $0.cut(by: window.frame) } }
                 if only?.contains(window.pid) != false, let sighting = look(at: window, image, inUse: window.id == inUse) { sightings.append(sighting) }
             }
             life.sign()
         }
+        let wasBlind = isBlind
+        isBlind = pictures == 0 && missing > 0
+        if isBlind != wasBlind { say(isBlind ? "macOS gives no picture of any window" : "windows can be seen again") }
         if isStarting { say("watching: \(seen.count) windows can be seen, and each is scored once it changes") }
         isStarting = false
         return sightings
