@@ -34,10 +34,14 @@ final class IntegrationMemoryTests: XCTestCase {
         let (s1, _) = try open("t.mp4", store: first)
         try s1.player.setSpeed(1.5)
         try s1.player.setVolume(60)
+        let layout = SubtitleLayout(scale: 0.8, position: 107)
+        try s1.player.setSubtitleLayout(layout)
         try s1.player.seek(to: 12)
         try s1.waitForPosition(near: 12, within: 0.3)
         try s1.waitFor(.speed(1.5))
         try s1.waitFor(.volume(60))
+        try s1.waitFor(.subtitleScale(0.8))
+        try s1.waitFor(.subtitlePosition(107))
         try s1.until("the position is remembered") { abs(first.state.fileState(forKey: StateStore.fileKey(for: (try? Fixtures.url("t.mp4"))!)).position - 12) < 0.5 }
         try first.flushNow()
 
@@ -45,6 +49,7 @@ final class IntegrationMemoryTests: XCTestCase {
         try s2.waitForPosition(near: 12, within: 1)
         XCTAssertEqual(try s2.player.speed(), 1.5)
         XCTAssertEqual(try s2.player.volume(), 60)
+        XCTAssertEqual(try s2.player.subtitleLayout(), layout)
     }
 
     func testAFinishedVideoStartsOver() throws {
@@ -74,7 +79,9 @@ final class IntegrationMemoryTests: XCTestCase {
         let first = try store()
         let (s1, _) = try open("t.mp4", store: first)
         try s1.player.setVolume(40)
+        try s1.player.setSubtitleLayout(SubtitleLayout(scale: 0.8, position: 107))
         try s1.waitFor(.volume(40))
+        try s1.waitFor(.subtitlePosition(107))
         try first.flushNow()
 
         let (s2, memory) = try open("tv.mp4", store: try store())
@@ -82,6 +89,7 @@ final class IntegrationMemoryTests: XCTestCase {
         XCTAssertEqual(memory.saved.volume, 100, "tv.mp4 must not inherit t.mp4's volume")
         XCTAssertEqual(try s2.player.volume(), 100)
         XCTAssertEqual(try s2.player.speed(), 1)
+        XCTAssertEqual(try s2.player.subtitleLayout(), SubtitleLayout())
     }
 
     func testRecentsListTheMostRecentFirstWithoutRepeats() throws {

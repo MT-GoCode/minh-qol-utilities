@@ -243,10 +243,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Settin
                 menu.addItem(item)
             }
             if items.isEmpty { menu.addItem(withTitle: "None in this file", action: nil, keyEquivalent: "") }
+            if kind == .sub {
+                let settings = NSMenuItem(title: "Subtitle Settings…", action: #selector(showSubtitleSettings), keyEquivalent: "")
+                settings.target = self
+                settings.identifier = NSUserInterfaceItemIdentifier("menu-sub-settings")
+                menu.addItem(.separator())
+                menu.addItem(settings)
+            }
         } catch {
             menu.addItem(withTitle: "Error: \(error)", action: nil, keyEquivalent: "")
         }
     }
+
+    @objc private func showSubtitleSettings() { frontWindow?.perform(.showSubtitleSettings) }
 
     @objc private func selectTrack(_ sender: NSMenuItem) {
         guard let choice = sender.representedObject as? TrackChoice else { return }

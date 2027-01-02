@@ -14,7 +14,7 @@ final class UnitStateTests: XCTestCase {
 
     private func sample() -> State {
         var state = State()
-        state.files["/media/a.mkv"] = FileState(position: 292.5, speed: 1.3, volume: 60)
+        state.files["/media/a.mkv"] = FileState(position: 292.5, speed: 1.3, volume: 60, subtitles: SubtitleLayout(scale: 0.8, position: 107))
         state.windows = [WindowState(id: UUID(), path: "/media/a.mkv", frame: Frame(x: 10, y: 20, width: 800, height: 450), barHidden: true)]
         state.recents = ["/media/a.mkv", "/media/b.mp4"]
         state.settings.seekShortSeconds = 7
@@ -73,7 +73,7 @@ final class UnitStateTests: XCTestCase {
     func testOlderStateFilesKeepTheirDataAndGainDefaults() throws {
         let old = Data(#"{"files":{"/media/a.mkv":{"position":5,"speed":1,"volume":50}},"settings":{"seekShortSeconds":7}}"#.utf8)
         let state = try JSONDecoder().decode(State.self, from: old)
-        XCTAssertEqual(state.files["/media/a.mkv"]?.position, 5)
+        XCTAssertEqual(state.files["/media/a.mkv"], FileState(position: 5, speed: 1, volume: 50), "subtitles missing from the file are where the video puts them")
         XCTAssertEqual(state.settings.seekShortSeconds, 7)
         XCTAssertEqual(state.settings.seekLongSeconds, 10, "a setting missing from the file takes its default")
         XCTAssertEqual(state.recents, [])

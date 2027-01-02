@@ -2,7 +2,7 @@ import Foundation
 
 /// The actions the engine hands back to the window: they act on windows or the app, not on playback.
 public enum InterfaceAction: Equatable {
-    case fullscreen, screenshot, toggleBar, pauseAll
+    case fullscreen, screenshot, toggleBar, pauseAll, subtitleSettings
 }
 
 extension MpvPlayer {
@@ -29,6 +29,11 @@ extension MpvPlayer {
             return .done(feedback: nil)
         case .selectTrack(let kind, let id):
             try select(kind, id: id)
+            return .done(feedback: nil)
+        case .showSubtitleSettings:
+            return .interface(.subtitleSettings)
+        case .setSubtitleLayout(let layout):
+            try setSubtitleLayout(layout)
             return .done(feedback: nil)
         case .action(let action):
             return try perform(action, settings: settings)

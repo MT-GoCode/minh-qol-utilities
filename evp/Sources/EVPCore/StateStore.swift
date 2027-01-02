@@ -13,9 +13,18 @@ public struct FileState: Codable, Equatable {
     public var position: Double
     public var speed: Double
     public var volume: Double
+    public var subtitles: SubtitleLayout
 
-    public init(position: Double, speed: Double, volume: Double) {
-        (self.position, self.speed, self.volume) = (position, speed, volume)
+    public init(position: Double, speed: Double, volume: Double, subtitles: SubtitleLayout = SubtitleLayout()) {
+        (self.position, self.speed, self.volume, self.subtitles) = (position, speed, volume, subtitles)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        position = try c.decode(Double.self, forKey: .position)
+        speed = try c.decode(Double.self, forKey: .speed)
+        volume = try c.decode(Double.self, forKey: .volume)
+        subtitles = try c.value(.subtitles, default: SubtitleLayout())
     }
 }
 

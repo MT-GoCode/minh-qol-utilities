@@ -9,4 +9,8 @@ public enum Command: Equatable {
     case setVolume(Double)
     /// From an Audio or Subtitles menu: the track to play, nil for no subtitles.
     case selectTrack(Track.Kind, Int?)
+    /// From a Subtitles menu: open the panel with the subtitle sliders.
+    case showSubtitleSettings
+    /// From that panel.
+    case setSubtitleLayout(SubtitleLayout)
 }

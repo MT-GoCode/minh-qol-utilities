@@ -40,12 +40,14 @@ public final class MpvPlayer {
         case volume(Double)
         case muted(Bool)
         case endOfFile(Bool)
+        case subtitleScale(Double)
+        case subtitlePosition(Double)
     }
 
     /// Every observed property: the tag sent to mpv, its name and its wire format, in one place so observing
     /// and decoding cannot disagree. A new case is a compile error in `drain` until it is handled.
     private enum Observed: UInt64, CaseIterable {
-        case time = 1, duration, paused, speed, volume, muted, endOfFile
+        case time = 1, duration, paused, speed, volume, muted, endOfFile, subtitleScale, subtitlePosition
 
         var name: String {
             switch self {
@@ -56,12 +58,14 @@ public final class MpvPlayer {
             case .volume: return "volume"
             case .muted: return "mute"
             case .endOfFile: return "eof-reached"
+            case .subtitleScale: return "sub-scale"
+            case .subtitlePosition: return "sub-pos"
             }
         }
 
         var format: mpv_format {
             switch self {
-            case .time, .duration, .speed, .volume: return MPV_FORMAT_DOUBLE
+            case .time, .duration, .speed, .volume, .subtitleScale, .subtitlePosition: return MPV_FORMAT_DOUBLE
             case .paused, .muted, .endOfFile: return MPV_FORMAT_FLAG
             }
         }
@@ -276,6 +280,23 @@ public final class MpvPlayer {
         try set(name, id.map(String.init) ?? "no")
     }
 
+    // MARK: Subtitle layout
+
+    public func subtitleLayout() throws -> SubtitleLayout { SubtitleLayout(scale: Self.exact(try number("sub-scale")), position: try number("sub-pos")) }
+
+    /// mpv keeps the scale in single precision, so a scale of 0.8 comes back as 0.800000012.
+    private static func exact(_ scale: Double) -> Double { (scale * 100).rounded() / 100 }
+
+    public func setSubtitleLayout(_ layout: SubtitleLayout) throws {
+        try set("sub-scale", String(layout.scale))
+        try set("sub-pos", String(layout.position))
+        // Let subtitles leave the picture only when they are moved below it, because this also makes DVD subtitles taller.
+        // The first option is for subtitles stored as pictures (DVD, Blu-ray), the second for styled text.
+        let belowPicture = layout.position > 100 ? "yes" : "no"
+        try set("stretch-image-subs-to-screen", belowPicture)
+        try set("sub-ass-force-margins", belowPicture)
+    }
+
     // MARK: Properties
 
     /// The property as text; nil only when mpv reports it unavailable (for example no video stream).
@@ -339,6 +360,8 @@ public final class MpvPlayer {
                 case .paused: onEvent?(.paused(flag()))
                 case .muted: onEvent?(.muted(flag()))
                 case .endOfFile: onEvent?(.endOfFile(flag()))
+                case .subtitleScale: onEvent?(.subtitleScale(Self.exact(number())))
+                case .subtitlePosition: onEvent?(.subtitlePosition(number()))
                 }
             default:
                 break

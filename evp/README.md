@@ -39,8 +39,8 @@ Escape or clicking away cancels. The strip above the buttons scrubs on click and
 
 ## Remembering
 
-Each file keeps its own position, speed and volume, saved about once a second, and a kill or crash loses at most that
-second. Quitting with windows open brings every one back at the next launch, where it was, paused at its position (no
+Each file keeps its own position, speed, volume and subtitle layout, saved about once a second, and a kill or crash
+loses at most that second. Quitting with windows open brings every one back at the next launch, where it was, paused at its position (no
 sudden sound). File > Open Recent lists the last ten files with where each was left. A video left within five seconds
 of its end starts over.
 
@@ -53,12 +53,15 @@ a narrow window fold into the `…` menu.
 Hovering the progress strip shows a thumbnail of that moment above it, with the time. A second, silent decoder of the
 same file makes the thumbnails (from the keyframe nearest the pointer), started on the first hover of a window.
 
+"Subtitle Settings…" in the Subtitles menus opens two sliders, size and up / down, that act while you drag them. Past
+100, up / down moves the subtitles out of the picture into the black bar below it. "Reset to Default" puts both back.
+
 ## Layout
 
 | path | role |
 | :- | :- |
 | `Sources/CMpv` | system-library module over Homebrew's libmpv headers (found through `pkg-config`) |
-| `Sources/EVPCore` | everything that does not touch the UI: `MpvPlayer`, `Action`, `Command`, `Keymap`, `KeyChord`, `Settings`, `StateStore`, `FileMemory`, `SessionRegistry`, `PauseAll`, `MediaKeys`, `TrackMenu`, `TimeFormat`, `PlayerLayout` |
+| `Sources/EVPCore` | everything that does not touch the UI: `MpvPlayer`, `Action`, `Command`, `Keymap`, `KeyChord`, `Settings`, `StateStore`, `FileMemory`, `SubtitleLayout`, `SessionRegistry`, `PauseAll`, `MediaKeys`, `TrackMenu`, `TimeFormat`, `PlayerLayout` |
 | `Sources/EVP` | the app (AppKit only): window, bar, time field, scrub strip, menus, Settings, global hotkey, media keys, event tap |
 | `Sources/EVPStateStress` | test-only writer that the kill -9 durability test starts and kills; `scripts/build.sh` builds only `--product EVP`, so it never reaches the app |
 | `Tests/EVPTests` | the one test suite: `Unit*`, `Integration*` (real libmpv, real media), `E2E*` (the real app) |
@@ -83,5 +86,5 @@ can. Requires `swift`, `pkgconf`, `mpv`
 and (tests only) `ffmpeg`, all from Homebrew; `./test` checks and says what is missing.
 
 State lives in one JSON file, `~/Library/Application Support/EVP/state.json` (`EVP_HOME` overrides the folder; the tests use a scratch one): per-file
-position, speed and volume, the open windows, the recents and the settings. It is versioned, written atomically (a kill
-at any instant leaves a complete file; a power cut is not covered, there is no fsync) and a corrupt or newer file is refused, never overwritten.
+position, speed, volume and subtitle layout, the open windows, the recents and the settings. It is versioned, written
+atomically (a kill at any instant leaves a complete file; a power cut is not covered, there is no fsync) and a corrupt or newer file is refused, never overwritten.

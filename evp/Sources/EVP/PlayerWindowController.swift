@@ -18,6 +18,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private var previewBroken = false
     private let bubble = PreviewBubble()
     private var hoverTop: NSPoint?
+    private lazy var subtitlePopover = SubtitlePopover { [weak self] in self?.handleKey($0) ?? false }
     private let player: MpvPlayer
     private let content: PlayerContentView
     private let id: UUID
@@ -62,6 +63,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         bar.onCommand = { [weak self] in self?.perform($0) }
         bar.trackItems = { [weak self] kind in try self?.trackItems(kind) ?? [] }
         bar.onScrubHover = { [weak self] in self?.scrubHovered($0) }
+        subtitlePopover.onChange = { [weak self] in self?.perform(.setSubtitleLayout($0)) }
         let memory = FileMemory(store: store, file: request.file)
         player.onEvent = { [weak self] event in
             guard let self else { return }
@@ -99,6 +101,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         withExtendedLifetime(self) {
             // Detaching the video output makes mpv end the file with an error; a closing window must not report it.
             player.onEvent = nil
+            subtitlePopover.close()
             bubble.hide()
             preview = nil
             video.shutdown()
@@ -210,7 +213,22 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             content.barHidden.toggle()
             session.barToggled(id, hidden: content.barHidden)
         case .screenshot: copyScreenshot()
+        case .subtitleSettings: showSubtitleSettings()
         case .pauseAll: preconditionFailure("pause-all is global: the app's hotkey runs it, `handleKey` never passes it to a window")
+        }
+    }
+
+    private func showSubtitleSettings() {
+        do {
+            // Above the button, or in the same corner of the video while the bar is hidden.
+            let layout = try player.subtitleLayout()
+            if content.barHidden {
+                subtitlePopover.show(layout, at: NSRect(x: video.bounds.maxX - 200, y: 0, width: 1, height: 1), of: video)
+            } else {
+                subtitlePopover.show(layout, at: bar.subtitleAnchor.bounds, of: bar.subtitleAnchor)
+            }
+        } catch {
+            bar.showFeedback("Error: \(error)")
         }
     }
 
@@ -241,7 +259,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             onMediaStateChanged?()
         case .speed(let speed): bar.setSpeed(speed)
         case .volume(let volume): bar.setVolume(volume)
-        case .fileLoaded, .playbackRestart, .muted, .endOfFile: break
+        case .fileLoaded, .playbackRestart, .muted, .endOfFile, .subtitleScale, .subtitlePosition: break
         }
     }
 

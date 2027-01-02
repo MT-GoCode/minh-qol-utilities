@@ -50,6 +50,7 @@ final class ControlBar: NSView {
     private var afterPlay: [Item] = []
     private var farRight: [Item] = []
     private var keepFirst: [Item] = []
+    private var subtitles: Item!
     private var seekItems: [(item: Item, sign: String, step: KeyPath<Settings, Double>)] = []
 
     init(settings: Settings) {
@@ -86,7 +87,7 @@ final class ControlBar: NSView {
                               menuTitle: "Enter Full Screen", command: .action(.fullscreen))
         let screenshot = item(CommandButton(symbol: "camera", label: "Copy Screenshot", command: .action(.screenshot), id: "screenshot"), width: 32,
                               menuTitle: "Copy Screenshot", command: .action(.screenshot))
-        let subtitles = trackItem(.sub, symbol: "captions.bubble", title: "Subtitles", id: "subtitle-tracks")
+        subtitles = trackItem(.sub, symbol: "captions.bubble", title: "Subtitles", id: "subtitle-tracks")
         let audio = trackItem(.audio, symbol: "waveform", title: "Audio Track", id: "audio-tracks")
         beforePlay = [back10, back5]
         afterPlay = [forward5, forward10]
@@ -123,6 +124,9 @@ final class ControlBar: NSView {
     func setSpeed(_ speed: Double) { speedButton.title = PlaybackLimits.label(speed: speed) }
     func setVolume(_ volume: Double) { volumeSlider.doubleValue = volume }
     func showFeedback(_ text: String) { feedbackLabel.stringValue = text }
+
+    /// What the subtitle panel points at: the subtitle button, or the `…` button while it is folded away.
+    var subtitleAnchor: NSView { subtitles.visible ? subtitles.view : overflowButton }
 
     /// Narrowest bar that still shows the time, play/pause and the `…` menu.
     var minimumWidth: CGFloat { Self.margin * 2 + essentialWidth - Self.margin + Self.gap + Self.overflowWidth }
@@ -188,7 +192,7 @@ final class ControlBar: NSView {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
     }
 
-    /// One line per track, the playing one checked; choosing one sends `.selectTrack`.
+    /// One line per track, the playing one checked; choosing one sends `.selectTrack`. Subtitles also get their settings.
     private func fillTracks(_ menu: NSMenu, _ kind: Track.Kind) {
         menu.removeAllItems()
         do {
@@ -201,6 +205,13 @@ final class ControlBar: NSView {
                 menu.addItem(item)
             }
             if lines.isEmpty { menu.addItem(withTitle: "None in this file", action: nil, keyEquivalent: "") }
+            if kind == .sub {
+                let settings = CommandMenuItem(title: "Subtitle Settings…", command: .showSubtitleSettings)
+                settings.target = self
+                settings.action = #selector(commandChosen)
+                menu.addItem(.separator())
+                menu.addItem(settings)
+            }
         } catch {
             menu.addItem(withTitle: "Error: \(error)", action: nil, keyEquivalent: "")
         }
