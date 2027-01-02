@@ -51,6 +51,8 @@ nextdns-sidecar/profiles/NextDNS-hardened.mobileconfig
 
 # personal scratch (zone names) — never commit
 demonlock/yourpolicies.txt
+# a contentguard config: its questions are personal (Tests/contentguard/config.json is only about coloured shapes)
+demonlock/*.json
 
 # ---------- remote-agent-connector (Swift, successor to foreman-uplink) ----------
 remote-agent-connector/RemoteAgentConnector.app/

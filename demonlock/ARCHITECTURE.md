@@ -26,12 +26,13 @@ sudo demonlock arm                # enforcement on (also drops admin + closes th
 
 ## Architecture
 
-One Mach-O, multiplexed by subcommand into two long-running roles:
+One Mach-O, multiplexed by subcommand into three long-running roles:
 
 | Role | launchd job | Runs as | Job |
 |---|---|---|---|
 | `enforcerd` | LaunchDaemon, **`system`** domain | **root** | the *only* evaluator/enforcer: polls, evaluates the policy, runs the countdown, performs the lockout (force-kills GUI apps, sparing the agent), keeps Wi‑Fi on, writes `state.json` |
 | `agent` | LaunchAgent, **`gui/<uid>`** domain | **you** | reads CoreLocation + scans Wi‑Fi BSSIDs (CoreWLAN), feeds them to the daemon over a cdhash-authenticated socket, draws the status/countdown panel |
+| `contentguard _run` | LaunchAgent, **`gui/<uid>`** domain | **you** | the [contentguard](README.md#contentguard): idle while disarmed; while armed it looks at the visible windows, closes adult ones and locks. Its own process, so a crash or a GPU hang cannot take the others down. Sends a `GuardBeat` every second over the same socket |
 
 **Why the split is forced.** macOS delivers CoreLocation / CoreWLAN scan results only to a
 *foreground GUI app* holding a TCC Location grant — never to a root daemon ⇒ sensing must live in
@@ -84,13 +85,15 @@ policy. **BSSID** (AP hardware MAC) is used over the SSID name because names are
 | `ReleaseValve.swift` | the delay-gated admin release valve (config + lifecycle + tick) |
 | `SafeApps.swift` · `SnoozePresets.swift` · `Lockbox.swift` | the request→delay→apply subsystems: spare list, named snooze shortcuts, password lockbox |
 | `DelayedChange.swift` · `MarkerIO.swift` · `TimeSpec.swift` · `Tables.swift` | delayed policy/zones/gate-policy engine; hardened marker read (O_NOFOLLOW + owner-check + unlink-verify); duration/target parsing; table renderer |
-| `install/` | `build.sh` (codesign), `install.sh`, `uninstall.sh`, `Info.plist`, two `.plist`s |
+| `ContentGuard.swift` · `ContentGuardCommands.swift` | contentguard without its model: config and its checks, the switch, delayed disarm and re-arm, the watch over its process, the CLI |
+| `Sources/ContentGuardEngine/` | contentguard's model and everything that looks at the screen. Only its own process loads any of it |
+| `install/` | `build.sh` (codesign), `install.sh`, `uninstall.sh`, `Info.plist`, three `.plist`s |
 
 ## Install
 
 `sudo ./install.sh` (auto-detects what it needs):
 
-1. **Builds + signs** as `$SUDO_USER` (`swift build -c release` → `codesign --options runtime
+1. **Builds + signs** as `$SUDO_USER` (`xcodebuild`, because the Metal shaders of contentguard's model do not compile under `swift build` → `codesign --options runtime
    --timestamp` with the signing-ladder identity, below). Needs the Xcode toolchain; strips
    quarantine.
 2. Copies app → `/Applications`, a CLI wrapper → `/usr/local/bin/demonlock`.
@@ -99,7 +102,7 @@ policy. **BSSID** (AP hardware MAC) is used over the SSID name because names are
    keys into any existing `settings.json` (it never overwrites your registered safe-apps, snooze
    presets, or tuned delays). Creates the **user-owned `rv/` inbox** so the no-sudo request commands
    can drop markers without sudo.
-4. Installs both plists; writes `/etc/sudoers.d/demonlock` granting passwordless **`arm`** and
+4. Installs the three plists; writes `/etc/sudoers.d/demonlock` granting passwordless **`arm`** and
    **`nosudo`** only (both TIGHTEN — safe without admin, survive you dropping it). The grants target
    the go-w, root-owned **bundle binary** (`/Applications/Demonlock.app/Contents/MacOS/demonlock`),
    NOT the `/usr/local/bin` wrapper, and the installer **asserts `/usr/local[/bin]` is root-owned**
@@ -107,26 +110,30 @@ policy. **BSSID** (AP hardware MAC) is used over the SSID name because names are
    grant is **gone** (zone delete isn't monotone → now admin-or-delayed). Also removes any retired
    setuid `sudome` binary + `/usr/local/etc/sudome`.
 5. Points the agent log at `~/Library/Logs/demonlock-agent.log` (not world-writable `/tmp`),
-   `bootstrap`s `enforcerd` into `system` and `agent` into `gui/$SUDO_UID`, verifies `com.minh.demonlock`
-   is in the spare list, and runs `perm-ask` (opens the **Location** *and* **Accessibility** panes —
+   `bootstrap`s `enforcerd` into `system`, `agent` and `contentguard` into `gui/$SUDO_UID`, verifies `com.minh.demonlock`
+   is in the spare list, and runs `perm-ask` (opens the **Location**, **Accessibility** and **Screen Recording** panes —
    one click each, once per machine).
 
 ## Post-install layout & permissions
 
 | Path | Owner:Group | Mode | What |
 |---|---|---|---|
-| `/Applications/Demonlock.app` | root:wheel | 755 | the signed binary (both roles) |
+| `/Applications/Demonlock.app` | root:wheel | 755 | the signed binary (all roles) |
 | `/usr/local/bin/demonlock` | root:wheel | 755 | CLI wrapper → app binary |
 | `/Library/LaunchDaemons/com.minh.demonlock.enforcerd.plist` | root:wheel | 644 | root daemon (RunAtLoad+KeepAlive) |
 | `/Library/LaunchAgents/com.minh.demonlock.agent.plist` | root:wheel | 644 | GUI agent (RunAtLoad+KeepAlive) |
+| `/Library/LaunchAgents/com.minh.demonlock.contentguard.plist` | root:wheel | 644 | contentguard (RunAtLoad+KeepAlive; idle while disarmed) |
 | `…/Demonlock/policy.txt` `zones.json` `settings.json` `armed` `snooze` `state.json` `heldfix.json` | root:wheel | 644 | config + state — world-readable so `status` works, **root-only writable = the lock** |
 | `…/Demonlock/` subsystem state: `releasevalve.json` `rv-state.json` `delayed-{policy,zones,gatepolicy}.json` `safe-apps-pending.json` `snooze-presets.json` `lockbox-state.json` | root:wheel | 644 | request→delay→apply pending state for each subsystem (never secrets) |
 | `…/Demonlock/lockbox.json` | root:wheel | **600** | the password-lockbox secret vault — root-only, never group/other-readable |
+| `…/Demonlock/contentguard.json` `contentguard-active.json` | root:wheel | 644 | its config as edited, and the last valid one, which is the one in use |
+| `…/Demonlock/contentguard-{armed,rearm,lock,pending.json}` `contentguard-model/` | root:wheel | 644 | its switch, the re-arm date, the end of a running lock, the pending disarm, the model (3.6 GB) |
 | `…/Demonlock/rv/` | **you** | 755 | the **user-owned inbox**: no-sudo request/abort markers (the daemon stamps the real request time itself, so the delay can't be backdated) |
 | `…/Demonlock/logs/enforcerd.log` | root:wheel | 644 | daemon log |
 | `/etc/sudoers.d/demonlock` | root:wheel | 440 | passwordless **`arm`** + **`nosudo`** only (both tighten), targeting the bundle binary |
 | `/var/run/demonlock.sock` | root | 0666 | sensor feed — identity *verified by cdhash* + peer euid pinned to the enforced uid, not access-gated |
 | `~/Library/Logs/demonlock-agent.log` | you | 644 | agent log (moved off world-writable `/tmp`) |
+| `~/Library/Logs/demonlock-contentguard.log` | you | **600** | every window contentguard scored, with its title; `…-errors.log` beside it is what the process itself printed on the way down |
 
 (`/Library/Application Support/Demonlock/` is `755 root:wheel`.)
 

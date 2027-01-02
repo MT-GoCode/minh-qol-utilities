@@ -66,6 +66,7 @@ PY
   [ -f "$SUPPORT/armed" ]      || printf '0'    > "$SUPPORT/armed"     # installs DISARMED
   [ -f "$SUPPORT/snooze" ]     || printf 'null' > "$SUPPORT/snooze"
   [ -f "$SUPPORT/zones.json" ] || printf '[]'   > "$SUPPORT/zones.json"
+  [ -f "$SUPPORT/contentguard-armed" ] || printf '0' > "$SUPPORT/contentguard-armed"   # its config and model come later
   # Self-serve inbox `rv/` is USER-owned (no-sudo request markers); everything else root-owned. The
   # recursive chown must NOT touch rv/ — it would re-own a pending marker to root and the daemon's
   # owner check would reject it.
@@ -73,7 +74,7 @@ PY
   find "$SUPPORT" -path "$SUPPORT/rv" -prune -o -exec chown root:wheel {} +
   chown "$USER_NAME" "$SUPPORT/rv"
   chmod 755 "$SUPPORT" "$SUPPORT/logs" "$SUPPORT/rv"
-  chmod 644 "$SUPPORT"/settings.json "$SUPPORT"/armed "$SUPPORT"/snooze "$SUPPORT"/zones.json 2>/dev/null || true
+  chmod 644 "$SUPPORT"/settings.json "$SUPPORT"/armed "$SUPPORT"/snooze "$SUPPORT"/zones.json "$SUPPORT"/contentguard-armed 2>/dev/null || true
   [ -f "$SUPPORT/policy.txt" ] && chmod 644 "$SUPPORT/policy.txt"
 
   echo "▸ installing launchd jobs"
@@ -84,6 +85,9 @@ PY
   dl_install_launchd "$APP_DIR/install/com.minh.demonlock.enforcerd.plist" daemon || return 1
   dl_install_launchd "$APP_DIR/install/com.minh.demonlock.agent.plist" agent \
     --sed "/tmp/demonlock-agent.log=$USER_HOME/Library/Logs/demonlock-agent.log" || return 1
+  launchctl enable "gui/$(dl_user_uid)/com.minh.demonlock.contentguard"   # somebody may have disabled it to keep it from running
+  dl_install_launchd "$APP_DIR/install/com.minh.demonlock.contentguard.plist" agent \
+    --sed "/tmp/demonlock-contentguard.log=$USER_HOME/Library/Logs/demonlock-contentguard-errors.log" || return 1
 }
 
 dl_run_manifest || exit 1
@@ -95,6 +99,7 @@ echo "    demonlock zones                # add/delete zones (admin now, or delay
 echo "    sudo demonlock setpolicy '...' # set the allow-policy"
 echo "    demonlock status               # verify it evaluates"
 echo "    sudo demonlock arm             # turn enforcement on"
+echo "    demonlock contentguard help    # the adult-content guard: get its model, give it a config, arm it"
 echo
 echo "Spares: demonlock spares ONLY itself by default — your own apps register from their own"
 echo "installers. For third-party utils (karabiner / alttab / raycast / …) run once:"

@@ -80,15 +80,19 @@ private func makeUnixAddr(_ path: String) -> (sockaddr_un, socklen_t) {
 final class SecureFeedServer {
     private let lock = NSLock()
     private var _latest: (payload: FeedPayload, at: Date)?
+    private var _guardBeat: GuardBeat?
     private let requirement = PeerTrust.selfRequirement()
 
     func latest() -> (payload: FeedPayload, at: Date)? {
         lock.lock(); defer { lock.unlock() }; return _latest
     }
 
+    /// ContentGuard's last sign of life. It comes over the same socket, so it is just as hard to fake.
+    func guardBeat() -> GuardBeat? { lock.lock(); defer { lock.unlock() }; return _guardBeat }
+
     /// Forget the last payload (called on console-session change) so a new session starts with
     /// a genuinely empty feed rather than inheriting a dead session's last packet.
-    func clear() { lock.lock(); _latest = nil; lock.unlock() }
+    func clear() { lock.lock(); _latest = nil; _guardBeat = nil; lock.unlock() }
 
     func start() {
         Thread.detachNewThread { [weak self] in self?.serve() }
@@ -141,6 +145,8 @@ final class SecureFeedServer {
                 buffer.removeSubrange(buffer.startIndex...nl)
                 if let p = try? JSONDecoder().decode(FeedPayload.self, from: line) {
                     lock.lock(); _latest = (p, Date()); lock.unlock()
+                } else if let b = try? JSONDecoder().decode(GuardBeat.self, from: line) {
+                    lock.lock(); _guardBeat = b; lock.unlock()
                 }
             }
         }
@@ -150,7 +156,9 @@ final class SecureFeedServer {
 // MARK: - Sender (agent)
 
 /// Connects to the trusted socket and sends one JSON line per payload, reconnecting as needed.
-final class FeedSender {
+package final class FeedSender {
+    package init() {}
+
     private var fd: Int32 = -1
     private let encoder = JSONEncoder()
 
@@ -167,7 +175,7 @@ final class FeedSender {
         if ok == 0 { fd = s } else { close(s) }
     }
 
-    func send(_ payload: FeedPayload) {
+    package func send(_ payload: some Encodable) {
         connectIfNeeded()
         guard fd >= 0, var data = try? encoder.encode(payload) else { return }
         data.append(0x0A)

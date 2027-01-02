@@ -32,6 +32,7 @@ public func demonlockMain() {
     case "safe-apps":                          runSafeApps(Array(argv.dropFirst()))
     case "snooze-preset":                      runSnoozePreset(Array(argv.dropFirst()))
     case "password-lockbox":                   runLockbox(Array(argv.dropFirst()))
+    case "contentguard":                       runContentGuard(Array(argv.dropFirst()))
     case "settings-guard":
         switch argv.dropFirst().first {
         case "dump": SettingsGuard.dump()

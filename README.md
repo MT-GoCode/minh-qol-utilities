@@ -59,7 +59,7 @@ sudo ./demonlock/register-recommended-spares.sh
 
 | Tool | What it does | Install | Root? |
 |---|---|---|---|
-| **demonlock** | conditional locker: location / time / Wi‑Fi-BSSID policy → 10s countdown → force-close GUI apps. Also folds in **settings-guard** (slams the FileVault / Device-Management panes shut) and the internal **admin (sudo) grant/revoke** — the release valve replaces the old `sudome`. | `sudo ./demonlock/install.sh` | yes |
+| **demonlock** | conditional locker: location / time / Wi‑Fi-BSSID policy → 10s countdown → force-close GUI apps. Also folds in **settings-guard** (slams the FileVault / Device-Management panes shut) and the internal **admin (sudo) grant/revoke** — the release valve replaces the old `sudome`. And **contentguard**: an on-device vision model that closes adult windows and can lock the Mac. | `sudo ./demonlock/install.sh` | yes |
 | **nextdns-sidecar** | NextDNS list manager **+** DNS-bypass `pf` lockdown in one root daemon (`domains block`=no-sudo, `add`=sudo, `delay-add`=no-sudo/lands in 12h; `networklockdown arm/disarm`). Merges the old `nextdns-discipline` + `nextdns-lockdown`. | `sudo ./nextdns-sidecar/install.sh` | yes |
 | **remote-agent-connector** | reverse-SSH connector + `rac` CLI so a remote agent can act **as you**: a real terminal, plus GUI/keychain via `rac exec`. Nothing listens inbound. | `sudo ./remote-agent-connector/install.sh` | yes |
 | **wtalk** | push-to-talk dictation daemon (Parakeet transcribe + Gemini cleanup); PyInstaller-frozen, sealed, root-owned | `sudo ./wtalk/install.sh` | yes |
@@ -137,7 +137,7 @@ paused; no-op if nowplaying-cli isn't installed).
 `git clone https://github.com/MT-GoCode/minh-qol-utilities.git ~/code/minh-qol-utilities && cd ~/code/minh-qol-utilities`
 (https — a fresh machine has no SSH key yet), then, in this order:
 
-1. **demonlock** — `sudo ./demonlock/install.sh` → `demonlock perm-ask` (grant **Location → Always** *and* **Accessibility**, the latter for settings-guard) → `demonlock scan` / `demonlock zones` / `sudo demonlock setpolicy '…'` → `sudo demonlock arm`. Configure the admin release valve (`sudo demonlock admin-release-valve set-gate-policy/set-delay/set-max-request-duration`) so you can get sudo back without holding a password.
+1. **demonlock** — `sudo ./demonlock/install.sh` → `demonlock perm-ask` (grant **Location → Always**, **Accessibility** and **Screen Recording**, the last two for settings-guard and contentguard) → `demonlock scan` / `demonlock zones` / `sudo demonlock setpolicy '…'` → `sudo demonlock arm`. Configure the admin release valve (`sudo demonlock admin-release-valve set-gate-policy/set-delay/set-max-request-duration`) so you can get sudo back without holding a password. For **contentguard**: `sudo demonlock contentguard setup` (a 9 GB download), then `set-config` with your own config. There is none in this repo.
 2. **nextdns-sidecar** — `sudo ./nextdns-sidecar/install.sh --profile-src ~/Downloads/NextDNS*.mobileconfig` (enter your Profile ID + API key; it hardens that profile and prints the two `open` lines — approve both in Settings ▸ Device Management) → confirm with `nextdns-sidecar networklockdown status` → `nextdns-sidecar networklockdown arm`. (`nextdns-sidecar domains test <domain>` checks whether a domain is blocked.)
 3. **wtalk** — `cd wtalk && ./setup.sh` (venv+deps+ffmpeg) → `sudo ./install.sh` (PyInstaller-freeze, sign, deploy **root-owned** to `/Applications`, seed `~/.wtalk`) → put your Gemini key in `~/.wtalk/.env` → `wtalk restart` → bind a key in Karabiner to `/usr/local/bin/wtalk toggle` → grant **Microphone + Accessibility**.
 4. **multistreamviewer / stayup** — `sudo ./multistreamviewer/install.sh`, `sudo ./stayup/install.sh` (each builds, signs, deploys root-owned, and registers itself as a demonlock spare).
@@ -149,7 +149,7 @@ paused; no-op if nowplaying-cli isn't installed).
 ### 2b. The clicks only a human can do (once per machine)
 System Settings ▸ Privacy & Security: **Location Services** → Demonlock: *Always* · **Accessibility** →
 Demonlock, Blockrem, multistreamviewer, wtalk, RemoteAgentConnector · **Screen Recording** →
-multistreamviewer, RemoteAgentConnector · **Microphone** → wtalk · **Automation** → RemoteAgentConnector ·
+Demonlock, multistreamviewer, RemoteAgentConnector · **Microphone** → wtalk · **Automation** → RemoteAgentConnector ·
 **Input Monitoring** + the driver-extension approval → Karabiner-Elements. Then General ▸ Device
 Management → install the two NextDNS profiles; Karabiner → a rule `F5 → /usr/local/bin/wtalk toggle`;
 Chrome → Load unpacked (above); `rac setup` once MIDDLEMAN is reachable.
@@ -171,9 +171,9 @@ Installers scaffold these on the target Mac; you fill them in:
 valve, which edits the `admin` group directly.)
 
 ## TCC permissions — human-click only
-**Location** → demonlock · **Accessibility** → demonlock (settings-guard) + wtalk · **Microphone** →
-wtalk. macOS won't let a script grant these; you click them once per machine (`demonlock perm-ask`
-opens both demonlock panes).
+**Location** → demonlock · **Accessibility** → demonlock (settings-guard, contentguard) + wtalk · **Screen Recording** →
+demonlock (contentguard) · **Microphone** → wtalk. macOS won't let a script grant these; you click them once per machine (`demonlock perm-ask`
+opens the demonlock panes).
 
 Only the tools that build macOS `.app`s sign anything (nextdns-sidecar ships a plain CLI binary — no
 signing; the bash tools don't sign). They all call the **same** ladder, `signing-ladder.sh`, which

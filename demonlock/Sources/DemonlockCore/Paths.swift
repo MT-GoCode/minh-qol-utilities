@@ -2,7 +2,7 @@ import Foundation
 import MacUtilsCore
 
 /// Single source of truth for every on-disk path, launchd label, and identifier.
-enum Paths {
+package enum Paths {
     static let bundleID        = "com.minh.demonlock"
     static let enforcerdLabel  = "com.minh.demonlock.enforcerd"
     static let agentLabel      = "com.minh.demonlock.agent"
@@ -45,6 +45,23 @@ enum Paths {
     static let dgpRequestMarker    = rvInboxDir + "/delaysetgatepolicy"      // CONTENTS = the new gate policy
     static let dgpAbortMarker      = rvInboxDir + "/delaysetgatepolicy-abort"
 
+
+    // ContentGuard. Everything is root-owned except its markers in the inbox. contentguard.json is what you edit with sudo;
+    // the enforcer copies it to the active one only when it is valid, and that copy is the only one ever used.
+    static let cgConfigFile        = supportDir + "/contentguard.json"
+    package static let cgActiveConfigFile  = supportDir + "/contentguard-active.json"
+    static let cgArmedFile         = supportDir + "/contentguard-armed"
+    static let cgReArmFile         = supportDir + "/contentguard-rearm"      // epoch, or null
+    package static let cgLockFile          = supportDir + "/contentguard-lock"       // the running lockout's end, or null
+    static let cgPendingFile       = supportDir + "/contentguard-pending.json"
+    package static let cgModelDir          = supportDir + "/contentguard-model"
+    /// Written last, once the model answered correctly. Named after the model, so a Mac with an older one counts as not set up.
+    package static let cgModelReadyFile = cgModelDir + "/singvl-4b.ready"
+    static let cgArmMarker         = rvInboxDir + "/contentguard-arm"
+    static let cgDisarmMarker      = rvInboxDir + "/contentguard-delay-disarm"   // CONTENTS = DisarmRequest JSON
+    static let cgDisarmAbortMarker = rvInboxDir + "/contentguard-delay-disarm-abort"
+    static let contentGuardLabel   = "com.minh.demonlock.contentguard"
+    static let contentGuardPlist   = "/Library/LaunchAgents/\(contentGuardLabel).plist"
 
     // safe-apps: a name-keyed registry of pending delayed registrations (root-owned), plus user markers.
     // register = a delayed add (contents = SafeApp JSON); remove = immediate tighten (contents = name);

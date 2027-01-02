@@ -9,7 +9,7 @@
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key>   <string>0.1</string>
     <key>CFBundleVersion</key>              <string>1</string>
-    <key>LSMinimumSystemVersion</key>       <string>13.0</string>
+    <key>LSMinimumSystemVersion</key>       <string>14.0</string>
     <!-- NOT LSUIElement: the agent runs .regular (foreground, dock icon) so macOS lets it
          scan Wi-Fi; the old LSUIElement=true made it a background agent and fought that. -->
     <key>NSLocationUsageDescription</key>

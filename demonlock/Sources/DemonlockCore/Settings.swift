@@ -72,6 +72,7 @@ struct Settings: Codable {
     var gatePolicyDelaySec: Double     // release-valve delay-set-gate-policy landing delay
     var safeAppsDelaySec: Double       // safe-apps delayed-register landing delay
     var snoozePresetAddDelaySec: Double// snooze-preset delayed-add landing delay
+    var contentGuardDelaySec: Double   // contentguard delay-disarm. The one delay without baked bounds [Minh]
 
     // safe-apps: user-managed spare list layered over SafeApps.defaults. `safeAppsUser` are additions
     // (by bid, they override a default); `safeAppsRemoved` are bids tombstoned out of the defaults
@@ -94,7 +95,7 @@ struct Settings: Codable {
          guardedSettingsTitles: [String] = ["FileVault", "Device Management", "Profiles"],
          policyDelaySec: Double = 36 * 3600, zonesDelaySec: Double = 36 * 3600,
          gatePolicyDelaySec: Double = 36 * 3600, safeAppsDelaySec: Double = 24 * 3600,
-         snoozePresetAddDelaySec: Double = 48 * 3600,
+         snoozePresetAddDelaySec: Double = 48 * 3600, contentGuardDelaySec: Double = 12 * 3600,
          safeAppsUser: [SafeApp] = [], safeAppsRemoved: [String] = [],
          snoozePresetsUser: [SnoozePreset] = [], snoozePresetsRemoved: [String] = []) {
         self.pollSeconds = pollSeconds; self.countdownPollSeconds = countdownPollSeconds
@@ -109,7 +110,7 @@ struct Settings: Codable {
         self.guardSettingsPanes = guardSettingsPanes; self.guardedSettingsTitles = guardedSettingsTitles
         self.policyDelaySec = policyDelaySec; self.zonesDelaySec = zonesDelaySec
         self.gatePolicyDelaySec = gatePolicyDelaySec; self.safeAppsDelaySec = safeAppsDelaySec
-        self.snoozePresetAddDelaySec = snoozePresetAddDelaySec
+        self.snoozePresetAddDelaySec = snoozePresetAddDelaySec; self.contentGuardDelaySec = contentGuardDelaySec
         self.safeAppsUser = safeAppsUser; self.safeAppsRemoved = safeAppsRemoved
         self.snoozePresetsUser = snoozePresetsUser; self.snoozePresetsRemoved = snoozePresetsRemoved
     }
@@ -143,6 +144,7 @@ struct Settings: Codable {
         gatePolicyDelaySec   = dbl(.gatePolicyDelaySec, d.gatePolicyDelaySec)
         safeAppsDelaySec     = dbl(.safeAppsDelaySec, d.safeAppsDelaySec)
         snoozePresetAddDelaySec = dbl(.snoozePresetAddDelaySec, d.snoozePresetAddDelaySec)
+        contentGuardDelaySec = dbl(.contentGuardDelaySec, d.contentGuardDelaySec)
         safeAppsUser    = (try? c.decode([SafeApp].self, forKey: .safeAppsUser)) ?? []
         safeAppsRemoved = (try? c.decode([String].self, forKey: .safeAppsRemoved)) ?? []
         snoozePresetsUser    = (try? c.decode([SnoozePreset].self, forKey: .snoozePresetsUser)) ?? []

@@ -209,6 +209,7 @@ final class SensorFeeder: NSObject, CLLocationManagerDelegate {
             bssids: bssids,
             locState: state,
             axTrusted: AXIsProcessTrusted(),
+            screenRecording: CGPreflightScreenCaptureAccess(),
             scanTs: freshest,
             guiPids: currentGuiPids()
         )

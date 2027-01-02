@@ -203,6 +203,7 @@ final class AgentApp: NSObject, NSApplicationDelegate {
             ("policy",      s.delayedPolicy?.lastAppliedAt),
             ("zones",       s.delayedZones?.lastAppliedAt),
             ("gate-policy", s.delayedGatePolicy?.lastAppliedAt),
+            ("contentguard disarm", s.contentGuardDisarm?.lastAppliedAt),
         ])
         let h = s.health
         healthLabel.stringValue = s.sshAddr ?? ""          // SSH-in hint (sshd/tmux survive a lockout → disarm)
@@ -279,6 +280,8 @@ func runAgent() {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
     }
+    // ContentGuard looks at windows under this app's Screen Recording grant. Asks once, and puts Demonlock in the list.
+    if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
     let delegate = AgentApp()
     app.delegate = delegate
     app.run()

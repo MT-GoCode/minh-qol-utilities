@@ -20,7 +20,7 @@ func requireRoot(_ cmd: String) {
 /// Returns true when it consumed the arg (the caller should `return`); false to fall through to that
 /// command's own verb (its request / enqueue / --set-*). Reserving these words as subcommands stops a
 /// bare `status`/`help` from being mis-parsed as a payload (the bug that queued "status"/"help").
-private func handleRequestFlags(_ args: [String], usage: String, abortMarker: String,
+func handleRequestFlags(_ args: [String], usage: String, abortMarker: String,
                                 abortNote: String = "", status: () -> Void) -> Bool {
     switch args.first {
     case "--help", "help", "-h":
@@ -100,6 +100,7 @@ func statusBody(_ s: StateSnapshot) -> String {
                             ("lockbox-unlocks", s.lockboxUnlocks, "demonlock password-lockbox abort")] {
         if let q, let lines = queueStatusLines(label, q, abortCmd: cmd) { L.append(lines) }
     }
+    if let g = s.contentGuard { L.append(contentGuardLines(g, disarm: s.contentGuardDisarm)) }
     if let lb = s.lockbox {
         let unlocked = lb.entries.filter(\.unlocked).count
         let unlocking = lb.entries.filter { $0.unlockAtEpoch != nil }.count
@@ -945,22 +946,24 @@ func dropDelayMarker(_ path: String, payload: String = "") {
 
 // MARK: - agent permissions (shared by perm-ask and the arm readiness gate)
 
-/// The two TCC grants the agent needs. `perm-ask` and `arm`'s readiness gate both resolve them
+/// The TCC grants the agent needs. `perm-ask` and `arm`'s readiness gate both resolve them
 /// through here so they can never disagree about what's missing (they used to: arm read Location as
 /// OK when the agent wasn't reporting, perm-ask read the same silence as "needs asking").
 struct AgentPerms {
     var location: Bool
     var accessibility: Bool
+    var screenRecording: Bool      // for ContentGuard, which is the same signed app and so has the same grants
 
-    /// Both come from what the AGENT published, never from this CLI process. Calling AXIsProcessTrusted()
+    /// They come from what the AGENT published, never from this CLI process. Calling AXIsProcessTrusted()
     /// here would measure the RESPONSIBLE process — the terminal you typed in — so with Accessibility
     /// granted to Terminal.app (the default for anyone who's ever used a CLI automation tool) it reported
     /// "granted" while Demonlock itself was denied and settings-guard sat inert. Unknown ⇒ NOT granted.
     static func from(_ h: Health?) -> AgentPerms {
-        AgentPerms(location: !(h?.needsPermAsk ?? true), accessibility: h?.axTrusted ?? false)
+        AgentPerms(location: !(h?.needsPermAsk ?? true), accessibility: h?.axTrusted ?? false,
+                   screenRecording: h?.screenRecording ?? false)
     }
 
-    var allGranted: Bool { location && accessibility }
+    var allGranted: Bool { location && accessibility && screenRecording }
 
     /// One line per missing grant, in the imperative the arm gate wants.
     var warnings: [String] {
@@ -971,6 +974,9 @@ struct AgentPerms {
         if !accessibility {
             w.append("Accessibility not granted — settings-guard is INERT, so the FileVault / Device "
                      + "Management panes are UNGUARDED while armed (`demonlock perm-ask`)")
+        }
+        if !screenRecording {
+            w.append("Screen Recording not granted — ContentGuard can't see any window (`demonlock perm-ask`)")
         }
         return w
     }
@@ -984,11 +990,11 @@ func runPermAsk() {
     let locNeeded = !perms.location
     let axTrusted = perms.accessibility     // the AGENT's grant, not this terminal's
     if perms.allGranted {
-        print("✓ Location and Accessibility are already granted — nothing to do.")
+        print("✓ Location, Accessibility and Screen Recording are already granted — nothing to do.")
         return
     }
     print("Demonlock's agent needs these permissions (it runs as your user).")
-    if let h = h { print("  current: location=\(h.locState), needs-permission=\(h.needsPermAsk ? "YES" : "no"), accessibility=\(axTrusted ? "granted" : "NOT granted")") }
+    if let h = h { print("  current: location=\(h.locState), needs-permission=\(h.needsPermAsk ? "YES" : "no"), accessibility=\(axTrusted ? "granted" : "NOT granted"), screen-recording=\(perms.screenRecording ? "granted" : "NOT granted")") }
     if locNeeded {
         print("Opening System Settings ▸ Privacy & Security ▸ Location Services — turn ON \"Demonlock\".")
         Proc.run("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices"])
@@ -1001,6 +1007,13 @@ func runPermAsk() {
         Proc.run("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"])
     } else {
         print("Accessibility: already granted ✓")
+    }
+    if !perms.screenRecording {
+        print("ContentGuard needs SCREEN RECORDING (to look at the windows).")
+        print("Opening Privacy & Security ▸ Screen & System Audio Recording — turn ON \"Demonlock\" there too.")
+        Proc.run("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"])
+    } else {
+        print("Screen Recording: already granted ✓")
     }
 }
 
@@ -1035,7 +1048,8 @@ func printHelp() {
       zones               Map of your zones. Add/Delete a zone — each asks: now (admin) or in 36h.
       zones list          Print zone names + shapes (no map)
       scan                Continuously scan nearby Wi-Fi (SSID + BSSID) until Ctrl+C
-      perm-ask            (Re)grant the Location permission the agent needs
+      perm-ask            (Re)grant the Location, Accessibility and Screen Recording permissions
+      contentguard …      Close windows that show adult content (arm / delay-disarm / test). `… help`.
       arm                 Turn enforcement ON (also drops admin + closes the release valve)
       nosudo              Drop admin now (revoke) + close the release valve
       admin-release-valve request "<dur>"   Ask for delay-gated admin (`… status` / `… abort`;

@@ -1,0 +1,42 @@
+{
+  "enforcement": [
+    {
+      "above": 0.3,
+      "lockoutSeconds": 0
+    },
+    {
+      "above": 0.6,
+      "lockoutSeconds": 0
+    }
+  ],
+  "hitsInARow": 2,
+  "minSeconds": 1,
+  "maxSeconds": 1.5,
+  "maxSkips": 3,
+  "megapixels": 0.7,
+  "skipApps": [],
+  "skipUntitledApps": [
+    ""
+  ],
+  "bias": 0,
+  "enoughBelow": 0,
+  "questions": [
+    {
+      "question": "What does this window show?",
+      "weight": 1,
+      "picture": true,
+      "options": [
+        {
+          "name": "text",
+          "meaning": "Text or code",
+          "adult": false
+        },
+        {
+          "name": "shapes",
+          "meaning": "Coloured shapes",
+          "adult": true
+        }
+      ]
+    }
+  ]
+}

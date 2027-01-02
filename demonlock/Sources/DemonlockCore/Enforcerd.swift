@@ -38,6 +38,9 @@ final class Enforcer {
     private var spAddsStatus: DelayQueue.QStatus?      // pending delayed-add queue
     private var lockboxStatus: Lockbox.Status?          // password-lockbox window/lock state
     private var lockboxUnlocksStatus: DelayQueue.QStatus?  // pending-unlock queue
+    private var contentGuardStatus: ContentGuardStatus?
+    private var contentGuardDisarmStatus: DelayQueue.QStatus?
+    private var guardWatch = GuardWatch()
 
     // The one location truth (persisted root-owned; survives restarts — login "just works").
     private var held: HeldFix? = HeldFixStore.read()
@@ -91,6 +94,9 @@ final class Enforcer {
         (spInvokeStatus, spAddsStatus) = SnoozePresets.tick(now: now.timeIntervalSince1970, enforcedUID: euid,
                                                             addDelaySec: Bounds.clamp(settings.snoozePresetAddDelaySec, Bounds.snoozePresetAddDelay))
         (lockboxStatus, lockboxUnlocksStatus) = Lockbox.tick(now: now.timeIntervalSince1970, enforcedUID: euid)
+        let beat = server.guardBeat()
+        (contentGuardStatus, contentGuardDisarmStatus) = ContentGuard.tick(now: now.timeIntervalSince1970, enforcedUID: euid,
+                                                                           delaySec: settings.contentGuardDelaySec, beat: beat)
 
         // STANDBY: only enforce the configured user's live console session.
         guard let cuid = consoleUID() else {
@@ -134,6 +140,15 @@ final class Enforcer {
         // dead) is NOT processed — so it can't confirm the held fix; confirmedUntil just coasts → lock.
         let nowSec = now.timeIntervalSince1970
         let feed = server.latest()
+        // ContentGuard's job belongs to this session, like the agent's. Enable undoes a disable, bootstrap a bootout, kickstart a
+        // hang. Without a model or a config it cannot run, and only root could have taken those away, so that is no reason to act.
+        if guardWatch.tick(now: nowSec, armed: contentGuardStatus.map { $0.armed && $0.blockers.isEmpty } ?? false, beat: beat) {
+            log("contentguard silent \(Int(guardWatch.silent))s → loading it again, or restarting it: gui/\(cuid)/\(Paths.contentGuardLabel)")
+            Proc.run("/bin/launchctl", ["enable", "gui/\(cuid)/\(Paths.contentGuardLabel)"])
+            if Proc.run("/bin/launchctl", ["bootstrap", "gui/\(cuid)", Paths.contentGuardPlist]) != 0 {  // it is loaded
+                Proc.run("/bin/launchctl", ["kickstart", "-k", "gui/\(cuid)/\(Paths.contentGuardLabel)"])
+            }
+        }
         let agentLive = feed.map { now.timeIntervalSince($0.at) < settings.feedFreshSeconds } ?? false
         var bssids: Set<String>?
         var stableScan: Set<String>?
@@ -145,11 +160,13 @@ final class Enforcer {
         var locReason: String?
         var needsPermAsk = false
         var axTrusted: Bool? = nil
+        var screenRecording: Bool? = nil
         if let (p, _) = feed, agentLive {
             guiKillList = p.guiPids
             locState = p.locState
             needsPermAsk = ["denied", "restricted", "notDetermined", "reduced"].contains(p.locState)
             axTrusted = p.axTrusted
+            screenRecording = p.screenRecording
             var stable: Set<String>?
             if let b = p.bssids, !b.isEmpty, let st = p.scanTs {
                 let scanAge = nowSec - st
@@ -242,6 +259,7 @@ final class Enforcer {
         health.locState = locState
         health.needsPermAsk = needsPermAsk
         health.axTrusted = axTrusted
+        health.screenRecording = screenRecording
         health.fixReason = locReason
         health.locationTrail = locationTrail(agentLive: agentLive, locState: locState, held: held, fix: fix,
                                              stable: stableScan, scanAge: scanAgeSec, adopted: adoptedThisTick,
@@ -272,6 +290,8 @@ final class Enforcer {
         }
 
         switch result {
+        case .t where guardWatch.isDown:
+            return enterBlock(GuardWatch.why(beat, now: nowSec))
         case .t:
             clearCountdown()
             publish(phase: "monitoring", verdict: "allow", reason: "in policy", now: now, armed: armed,
@@ -446,7 +466,9 @@ final class Enforcer {
             snoozePresetAdds: spAddsStatus,
             lockboxUnlocks: lockboxUnlocksStatus,
             lockbox: lockboxStatus,
-            sudoPolicy: Admin.sudoState().rawValue))
+            sudoPolicy: Admin.sudoState().rawValue,
+            contentGuard: contentGuardStatus,
+            contentGuardDisarm: contentGuardDisarmStatus))
     }
 
     /// Queue factories — one per delayed surface.

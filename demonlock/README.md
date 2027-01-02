@@ -23,6 +23,7 @@ shorten without recompiling. Impulse‑you can ask; only calm‑you‑hours‑la
 - [Subsystems (the request→delay→apply primitives)](#subsystems)
   - [safe-apps](#safe-apps) · [snooze-presets](#snooze-presets) · [password-lockbox](#password-lockbox)
   - [delayed policy / zones changes](#delayed-policy--zones-changes)
+- [contentguard — the adult‑content guard](#contentguard)
 - [The admin model — dropping and regaining sudo](#the-admin-model)
 - [settings-guard](#settings-guard)
 - [Command cheat sheet](#command-cheat-sheet)
@@ -55,7 +56,7 @@ countdown panel). If the agent dies, the daemon gets no sensor data → verdict 
 Run these as your normal user (the installer already ran `sudo ./install.sh`):
 
 ```bash
-demonlock perm-ask                 # grant Location + Accessibility to "Demonlock" in System Settings
+demonlock perm-ask                 # grant Location, Accessibility and Screen Recording to "Demonlock" in System Settings
 demonlock scan                     # walk your space; capture nearby Wi‑Fi BSSIDs (Ctrl+C to finish)
 demonlock zones                    # opens a map — draw + name your zones (Save now, or Save in 36h)
 sudo demonlock setpolicy '(LOCATED_IN_ANY(["office"])) AND TIME_IS_ANY([MTWRF0700-2000])'
@@ -118,17 +119,19 @@ sudo demonlock setpolicy 'LOCATED_IN_ANY(["office"])'
   *shows* but nothing gets killed.
 
 `arm` runs a **readiness check** first, and every item is a **hard refusal** — there is no override.
-It refuses unless all four hold:
+It refuses unless all five hold:
 
 1. the **release valve is configured** (else you'd have no delay‑gated way back to sudo),
 2. a **policy is set** (else you're blocked the instant you arm),
 3. **Location** is granted (else the agent can't sense and you fail‑closed),
 4. **Accessibility** is granted (else settings‑guard is inert and the FileVault / Device Management
-   panes are unguarded).
+   panes are unguarded),
+5. **Screen Recording** is granted (else [contentguard](#contentguard) can't see any window). Contentguard itself does
+   not have to be set up.
 
 The reason none of these is a mere warning: **arm revokes your admin**, and fixing any of them needs
 admin — so arming past a warning would leave you armed *and* unable to repair it. `demonlock perm-ask`
-fixes the two permission ones.
+fixes the three permission ones.
 
 **What happens out of policy (while armed):** a **10‑second countdown** (the panel floats to front,
 menubar goes 🟠→🔴). At zero, the daemon **SIGKILLs** every GUI app that isn't spared:
@@ -218,7 +221,7 @@ The floating **panel** (drawn by the agent) mirrors this: `● ALLOWED` (green) 
 | `demonlock scan` | no (refuses root) | live Wi‑Fi scan; on Ctrl+C prints a paste‑ready `FOUND_IN_NEARBY_BSSID([...])` and saves `~/demonlock-bssids.txt` |
 | `demonlock zones` | no (refuses root) | map to add/delete zones — each asks **Save now (admin)** or **Save in 36h** |
 | `demonlock zones list` | no | text list of zones |
-| `demonlock perm-ask` | no | opens the Location + Accessibility panes to grant "Demonlock" |
+| `demonlock perm-ask` | no | opens the Location, Accessibility and Screen Recording panes to grant "Demonlock" |
 | `sudo demonlock setpolicy '<expr>'` | yes | set + validate the allow‑policy |
 | `sudo demonlock arm` / `disarm` | passwordless / yes | enforcement on / off |
 | `demonlock nosudo` | passwordless | drop admin now + close the release valve |
@@ -361,6 +364,77 @@ now (admin)* or *Save in 36h* for both. Queued items show up in `demonlock statu
 
 ---
 
+## contentguard
+
+**What:** it looks at the windows you can see, and when one shows adult content it closes that window, or closes it and locks
+the Mac for a while. A vision model answers your questions about each window, on this Mac, and nothing leaves it. It is a
+separate switch from `demonlock arm`: it needs no policy, and works at any time and anywhere.
+
+**Setting it up**, once:
+
+```bash
+sudo demonlock contentguard setup                     # downloads the model (9 GB, 3.6 GB are kept)
+sudo demonlock contentguard set-config my-config.json # there is no default, see below
+demonlock perm-ask                                    # Screen Recording and Accessibility for "Demonlock"
+demonlock contentguard test                           # only notifies. Try it for a day before you arm it
+demonlock contentguard arm
+```
+
+| Command | sudo | |
+|---|---|---|
+| `demonlock contentguard status` | no | armed or not, what it does at which score, whether it is really checking, what is pending |
+| `demonlock contentguard arm` | no | on. Refuses without a valid config, the model and both permissions |
+| `demonlock contentguard test` | no | watch in this terminal and only notify. The terminal itself needs Screen Recording for that |
+| `demonlock contentguard delay-disarm [--in "<dur>"] [--re-arm "<dur>"]` | no | off after the delay (**default 12h**). `--in` waits longer than the delay, never shorter. `--re-arm` turns it back on that long after. Without it, it stays off |
+| `demonlock contentguard delay-disarm abort` | no | call it off. Arming again does the same |
+| `sudo demonlock contentguard disarm` | **yes** | off now. Ends a running lock too |
+| `sudo demonlock contentguard set-delay "<dur>"` | **yes** | the delay |
+| `sudo demonlock contentguard set-config <file>` | **yes** | checks the file, then installs it |
+
+**The config** is `/Library/Application Support/Demonlock/contentguard.json`, owned by root. Edit it with sudo, or edit a copy and
+install that with `set-config`. A change counts within seconds. A broken one changes nothing: the last good config stays in use,
+and `status` says what is wrong. It is never part of this repo, because the questions are personal.
+
+```json
+{
+  "enforcement": [
+    { "above": 0.5, "lockoutSeconds": 0 },
+    { "above": 0.9, "lockoutSeconds": 600 }
+  ],
+  "hitsInARow": 2, "minSeconds": 2, "maxSeconds": 3, "maxSkips": 3, "megapixels": 0.7,
+  "skipApps": ["com.apple.ActivityMonitor"],
+  "skipUntitledApps": ["com.google.Chrome", "com.apple.Safari"],
+  "bias": 0, "enoughBelow": 0.03,
+  "questions": [
+    { "question": "What does this screen show?", "weight": 1, "picture": true, "options": [
+      { "name": "ordinary", "meaning": "Anything else", "adult": false },
+      { "name": "adult", "meaning": "Nudity, sex or porn", "adult": true } ] }
+  ]
+}
+```
+
+| Field | |
+|---|---|
+| `enforcement` | From which score (0 to 1) the window closes, and for how long the Mac then locks: 0 for not at all, 3600 at most. Only the highest level reached applies. |
+| `questions` | Multiple choice, asked one by one about every window. An answer is the share the model gives to the `adult` options. It reads the `meaning`s, and the `name`s are for you. At most 26 options. With `picture` false it reads only the app and the window title, and recognizes far more names that way. A bigger `weight` makes an answer count for more. |
+| `bias` | Moves every score: below 0 towards safe, above 0 towards adult. Score = logistic(`bias` + the sum of `weight` × the log odds of each answer), which is logistic regression. So you can fit the weights and the bias to pages you have labelled. |
+| `enoughBelow` | When the first question's answer is below this, the others are not asked and that answer is the score. Most windows are plainly fine, so this saves most of the work. 0 always asks them all. |
+| `hitsInARow` | How many checks in a row a window must reach a level for it to apply. The lowest of those scores decides, so one odd frame of a video does nothing. |
+| `minSeconds`, `maxSeconds` | The pause between two checks is random between these. |
+| `maxSkips` | A window in the background that keeps changing but scores safe may sit out this many checks. |
+| `megapixels` | Larger windows are shrunk to this. |
+| `skipApps` | Bundle identifiers never looked at. |
+| `skipUntitledApps` | Apps whose small windows without a title are not looked at. A browser titles every page, so those are its menus. |
+
+**What keeps it honest.** The switch, the config and the model are root's. Kill it, unload it or reboot, and it comes back, and a
+lock that was cut short goes on. Every second it tells the root daemon that it runs and when it last checked, over the same
+authenticated socket as the agent. If it is armed and has not checked for two minutes, that counts
+like being out of policy: a [lockout](#arm-disarm-and-the-lockout) if demonlock is armed too.
+
+Its log, with the score of every window it looked at, is `~/Library/Logs/demonlock-contentguard.log`.
+
+---
+
 ## The admin model
 
 Day‑to‑day you hold **no admin**; you get it back only through the delay‑gated valve. There's **no
@@ -464,6 +538,10 @@ demonlock safe-apps show|delayed-register <bid>|remove <name>|delayed-register a
 demonlock snooze-preset show|invoke <name>|delayed-add …|remove <name>|abort
 demonlock password-lockbox show|add …|unlock <name>|copy <name>|abort <name>
 demonlock admin-release-valve request "<dur>"|status|abort
+
+# the adult-content guard
+demonlock contentguard status|arm|test|delay-disarm [--in "<dur>"] [--re-arm "<dur>"]|delay-disarm abort
+sudo demonlock contentguard disarm|set-delay "<dur>"|set-config <file>|setup
 
 # sudo loosen-now / config
 sudo demonlock setpolicy … · sudo demonlock safe-apps register <bid> [--no-root-ownership --tid <TEAM>]

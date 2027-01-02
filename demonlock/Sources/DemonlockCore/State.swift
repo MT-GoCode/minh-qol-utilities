@@ -25,6 +25,7 @@ struct Health: Codable {
     var locState = "unknown"     // ok | reduced | notDetermined | denied | restricted | noFix
     var needsPermAsk = false
     var axTrusted: Bool?         // the AGENT's Accessibility grant (see FeedPayload.axTrusted). nil = unknown.
+    var screenRecording: Bool?   // the AGENT's Screen Recording grant, for the same reason. nil = unknown.
     var locationTrail: [String] = []   // the per-tick decision map (the user-facing detail; see locationTrail())
 }
 
@@ -64,6 +65,9 @@ struct StateSnapshot: Codable {
     /// unprivileged CLI and GUI cannot read it themselves and would misreport a deny as "no policy".
     var sudoPolicy: String? = nil
 
+    var contentGuard: ContentGuardStatus? = nil
+    var contentGuardDisarm: DelayQueue.QStatus? = nil
+
     init(updatedEpoch: Double, lastCheckEpoch: Double, armed: Bool, snoozeUntilEpoch: Double?,
          enforcedUser: String, phase: String, verdict: String?, reason: String,
          countdownDeadlineEpoch: Double?, countdownSeconds: Double, pollSeconds: Double,
@@ -73,7 +77,8 @@ struct StateSnapshot: Codable {
          delayedGatePolicy: DelayQueue.QStatus? = nil, safeApps: DelayQueue.QStatus? = nil,
          snoozePresetInvoke: DelayQueue.QStatus? = nil, snoozePresetAdds: DelayQueue.QStatus? = nil,
          lockboxUnlocks: DelayQueue.QStatus? = nil, lockbox: Lockbox.Status? = nil,
-         sudoPolicy: String? = nil) {
+         sudoPolicy: String? = nil,
+         contentGuard: ContentGuardStatus? = nil, contentGuardDisarm: DelayQueue.QStatus? = nil) {
         self.updatedEpoch = updatedEpoch; self.lastCheckEpoch = lastCheckEpoch; self.armed = armed
         self.snoozeUntilEpoch = snoozeUntilEpoch; self.enforcedUser = enforcedUser; self.phase = phase
         self.verdict = verdict; self.reason = reason; self.countdownDeadlineEpoch = countdownDeadlineEpoch
@@ -85,6 +90,7 @@ struct StateSnapshot: Codable {
         self.snoozePresetInvoke = snoozePresetInvoke; self.snoozePresetAdds = snoozePresetAdds
         self.lockboxUnlocks = lockboxUnlocks; self.lockbox = lockbox
         self.sudoPolicy = sudoPolicy
+        self.contentGuard = contentGuard; self.contentGuardDisarm = contentGuardDisarm
     }
 
     /// LENIENT decode for every status field: synthesized Codable THROWS on a type mismatch even
@@ -119,6 +125,8 @@ struct StateSnapshot: Codable {
         lockboxUnlocks = try? c.decode(DelayQueue.QStatus.self, forKey: .lockboxUnlocks)
         lockbox = try? c.decode(Lockbox.Status.self, forKey: .lockbox)
         sudoPolicy = try? c.decode(String.self, forKey: .sudoPolicy)
+        contentGuard = try? c.decode(ContentGuardStatus.self, forKey: .contentGuard)
+        contentGuardDisarm = try? c.decode(DelayQueue.QStatus.self, forKey: .contentGuardDisarm)
     }
 }
 
@@ -139,6 +147,7 @@ struct FeedPayload: Codable {
                                  // attributes a command-line check to the RESPONSIBLE process, i.e. the
                                  // terminal, so `demonlock perm-ask` was reporting Terminal.app's grant.
                                  // nil ⇒ agent not reporting / older agent ⇒ unknown ⇒ treated as NOT granted.
+    var screenRecording: Bool?   // CGPreflightScreenCaptureAccess() AS THE AGENT, for ContentGuard (the same signed app).
     var scanTs: Double?
     var guiPids: [Int32]         // PIDs of the user's .regular GUI apps (NOT the agent) — the LOCKED
                                  // kill list. Root SIGKILLs these so distractions die but the sensor lives.
